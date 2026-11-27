@@ -14,8 +14,8 @@
 #   - PASSAGES: each section cut into small overlapping passages.
 #     These are what the search compares the question with.
 #
-# Why two? The embedding model only reads the first 256 tokens
-# (about 1,000 characters) of a text and ignores the rest, but many
+# Why two? The embedding model only reads the first 128 tokens
+# (about 400-500 characters) of a text and ignores the rest, but many
 # sections are longer than that. Searching small passages means every
 # part of a section can be found; giving the model the whole section
 # means it gets the full steps and details, not a cut-off piece.
@@ -36,14 +36,15 @@ DOCUMENT_FILE = "documents/combined_agriculture_documents.md"
 VECTOR_DB_DIR = "vector_db"
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
-PASSAGE_SIZE = 400      # this model reads about 128 tokens, so passages are shorter
-PASSAGE_OVERLAP = 80
+# The embedding model only reads the first 128 tokens of a text, and
+# each passage also starts with its context line, so passages are kept
+# short. (A second setting of 600 used to override this, so the end of
+# every passage was cut off and could never be found by the search.)
+PASSAGE_SIZE = 400      # characters of section text per passage
+PASSAGE_OVERLAP = 80    # characters shared by neighbouring passages
 
 PASSAGES_COLLECTION = "farmora_passages"
 SECTIONS_COLLECTION = "farmora_sections"
-
-PASSAGE_SIZE = 600      # characters of section text per passage
-PASSAGE_OVERLAP = 120   # characters shared by neighbouring passages
 
 # Cosine distance gives relevance scores between 0 and 1
 COLLECTION_SETTINGS = {"hnsw:space": "cosine"}

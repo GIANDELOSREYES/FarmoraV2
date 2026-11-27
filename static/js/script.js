@@ -46,9 +46,10 @@ const jumpBtn = document.getElementById("jump-btn");
 // after the answer, followed by the list of documents used.
 const SOURCES_MARKER = "[[FARMORA_SOURCES]]";
 
-// Show the documents each answer came from under the answer.
-// Off, so Farmora feels like a person talking, not a search tool.
-const SHOW_SOURCES = false;
+// Show the documents each answer came from under the answer (just
+// above the suggested follow-up questions), so every answer can be
+// traced back to the document it was taken from.
+const SHOW_SOURCES = true;
 
 let chats = [];              // all chats shown in the sidebar
 let currentChatId = null;    // the open chat (null means a new, unsaved chat)
