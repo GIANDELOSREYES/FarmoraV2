@@ -26,10 +26,6 @@ MIN_SIMILARITY = 0.72          # meaning, compared with the closest document sen
 MIN_WORD_COVERAGE = 0.75       # share of its farming words found in the sections
 MIN_SIMILARITY_WITH_WORDS = 0.55   # meaning, when enough of the words match
 
-# Filipino answers can't be checked word by word against English
-# documents, so they need a closer meaning match instead
-MIN_SIMILARITY_FILIPINO = 0.70
-
 DROPPED_LOG = "dropped_sentences.log"
 
 # Words that say nothing about farming, so they are not counted
@@ -45,18 +41,6 @@ make makes made use uses used using get gets got keep keeps kept help helps give
 well good best better important need needs needed way ways one two first second next
 like including include includes etc e.g i.e can't don't doesn't it's you're that's
 """.split())
-
-# Filipino words that are common in questions and answers
-FILIPINO_PATTERN = re.compile(
-    r"\b(?:paano|ano|ang|ng|mga|sa|ay|na|para|kung|ito|iyan|po|ba|magtanim|"
-    r"mag-?alaga|ginagawa|dapat|hindi|mayroon|wala)\b",
-    re.IGNORECASE
-)
-
-
-def is_filipino(text):
-    return len(FILIPINO_PATTERN.findall(text)) >= 3
-
 
 def plain_text(line):
     # "1. **Plowing:** Plow the land" -> "Plowing: Plow the land"
@@ -129,7 +113,6 @@ class GroundingChecker:
         # that the sections never mention is not shown ("chickens and ducks")
         self.embedding_model = embedding_model
         self.question = question
-        self.filipino = is_filipino(question)
 
         # Section headings count too ("Wood Vinegar (Mokusaku)"), without
         # their numbers ("7.9"), which aren't farming figures
@@ -200,10 +183,6 @@ class GroundingChecker:
         coverage = 1.0
         if words:
             coverage = len(words & self.document_words) / len(words)
-
-        if self.filipino:
-            keep = similarity >= MIN_SIMILARITY_FILIPINO or (
-                coverage >= MIN_WORD_COVERAGE and similarity >= MIN_SIMILARITY_WITH_WORDS)
         else:
             keep = coverage >= MIN_WORD_COVERAGE and (
                 similarity >= MIN_SIMILARITY or similarity >= MIN_SIMILARITY_WITH_WORDS)

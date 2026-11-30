@@ -1,22 +1,24 @@
 # retrieve.py
-# Farmora's RAG engine. Answers come only from the farming documents.
+# Farmora's RAG engine. Answers come only from the farming documents,
+# word for word.
 #
 # Steps for every question:
 #   1. Rewrite a follow-up question so it makes sense on its own
 #      ("what about the second step?"). Only the search uses this.
-#   2. Add the documents' words for crops and animals named in Filipino
-#      or in other words ("kamatis" -> "tomato", "pigery" -> "hog").
+#   2. Add the documents' words for crops and animals named in other
+#      words ("pigery" -> "hog", "FPJ" -> "Fermented Plant Juice").
 #   3. Search the small passages, score each section by its best
 #      passage, and keep only sections close to the best match and
 #      about the crop or animal the user named.
-#   4. The AI writes a clear answer from those sections only.
-#   5. Every sentence it writes is checked against the sections
-#      (grounding.py). Sentences the sections don't support are never
-#      shown. The documents that support the shown sentences are the
-#      answer's sources.
+#   4. Every line of those sections gets an ID (S1, S2, ...). The AI
+#      only chooses which lines answer the question.
+#   5. Farmora shows the chosen lines exactly as they are written in the
+#      knowledge base, under their section headings. The sections the
+#      lines come from are the answer's sources.
 #
 # If the AI (Ollama) isn't running, Farmora shows the sections
 # themselves instead.
+# English reply asking for the question in English.
 #
 # Run "python retrieve.py" to try it in the terminal.
 
@@ -27,9 +29,8 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 
-from grounding import GroundingChecker, StreamingChecker, farming_words, is_filipino
+from grounding import farming_words
 from ingest import (
-    DOCUMENT_FILE,
     PASSAGES_COLLECTION,
     SECTIONS_COLLECTION,
     load_embedding_model,
@@ -47,7 +48,7 @@ PASSAGES_TO_SEARCH = 40        # passages compared with each question
 MIN_RELEVANCE = 0.48           # below this, the documents can't answer
 SCORE_WINDOW = 0.08            # keep sections close to the best match
 MAX_SECTIONS = 4               # most sections given to the AI
-MAX_ANSWER_CHARACTERS = 7000   # most document text given to the AI
+MAX_ANSWER_CHARACTERS = 14000  # most document text given to the AI (about 3,500 tokens)
 
 # Heading match: a section whose heading shares a rare word with the
 # question ("What is fertigation?" -> "7.10 Fertigation") counts as
@@ -80,10 +81,6 @@ NO_INFO_ANSWER = (
     "to do or what problem you're seeing."
 )
 
-# The exact sentence the AI is told to reply with when the sections
-# don't answer the question (Farmora then shows NO_INFO_ANSWER)
-MODEL_REFUSAL = "I'm sorry, but I do not have sufficient information to answer your question."
-
 # Shown before the sections themselves when the AI isn't running
 ANSWER_OPENING = "Here is what Farmora's farming guides say:\n\n"
 
@@ -99,12 +96,17 @@ GREETING_ANSWER = (
 
 THANKS_ANSWER = "You're welcome! Let me know if you have another farming question."
 
+ENGLISH_ONLY_ANSWER = (
+    "I can only answer questions in English. "
+    "Please ask your farming question in English."
+)
+
 GREETING_PATTERN = re.compile(
-    r"^(hi|hello|hey|good (morning|afternoon|evening|day)|kumusta|musta)\b[\s!.,?]*(farmora)?[\s!.]*$",
+    r"^(hi|hello|hey|good (morning|afternoon|evening|day))\b[\s!.,?]*(farmora)?[\s!.]*$",
     re.IGNORECASE
 )
 THANKS_PATTERN = re.compile(
-    r"^(thanks|thank you|thank you so much|salamat|ok|okay|great|nice)[\s!.,]*(farmora)?[\s!.]*$",
+    r"^(thanks|thank you|thank you so much|ok|okay|great|nice)[\s!.,]*(farmora)?[\s!.]*$",
     re.IGNORECASE
 )
 
@@ -115,9 +117,6 @@ PROFANE_WORDS = [
     r"fuck\w*", r"motherfuck\w*", r"shit", r"shitty", r"bullshit", r"bitch\w*",
     r"bastards?", r"assholes?", r"dickhead", r"damn\w*", r"crap", r"crappy",
     r"wtf", r"stfu", r"pissed", r"screw you",
-    # Filipino
-    r"putang ?ina\w*", r"tang ?ina\w*", r"kingina", r"puta", r"gago", r"gaga",
-    r"ulol", r"bobo", r"tanga", r"punyeta", r"pakshet", r"tarantado"
 ]
 PROFANITY_PATTERN = re.compile(r"\b(" + "|".join(PROFANE_WORDS) + r")\b", re.IGNORECASE)
 
@@ -148,48 +147,53 @@ STARTER_QUESTIONS = [
 ]
 
 # Crops and animals: (words a user may type, words the documents use).
+# Local names are kept only where the knowledge base itself uses them
+# (palay, kalabasa, sili, kangkong, camote, ampalaya, sitaw, pechay, sibuyas).
 # Longer names come first, so "sweet potato" is found before "potato".
 CROP_GROUPS = [
     # Animals
-    (["pig", "piggery", "pigery", "baboy", "hog", "swine"], ["hog", "swine", "pig", "piggery"]),
-    (["chicken", "manok", "poultry"], ["chicken", "poultry"]),
-    (["goat", "kambing"], ["goat"]),
-    (["sheep", "tupa"], ["sheep"]),
-    (["duck", "itik", "pato"], ["duck"]),
-    (["cattle", "cow", "baka"], ["cattle", "cow"]),
-    (["carabao", "kalabaw"], ["carabao"]),
-    (["fish", "tilapia", "bangus", "isda"], ["fish", "tilapia", "bangus"]),
-    (["shrimp", "hipon"], ["shrimp"]),
-    (["rabbit", "kuneho"], ["rabbit"]),
+    (["pig", "piggery", "pigery", "hog", "swine"], ["hog", "swine", "pig", "piggery"]),
+    (["chicken", "poultry"], ["chicken", "poultry"]),
+    (["goat"], ["goat"]),
+    (["sheep"], ["sheep"]),
+    (["duck"], ["duck"]),
+    (["cattle", "cow"], ["cattle", "cow"]),
+    (["carabao"], ["carabao"]),
+    (["fish", "tilapia", "bangus"], ["fish", "tilapia", "bangus"]),
+    (["shrimp"], ["shrimp"]),
+    (["rabbit"], ["rabbit"]),
     (["bee", "honey"], ["bee", "honey"]),
     # Crops
     (["sweet potato", "camote", "kamote"], ["sweet potato", "camote"]),
-    (["cassava", "kamoteng kahoy"], ["cassava"]),
+    (["cassava"], ["cassava"]),
     (["bitter gourd", "ampalaya", "amplaya"], ["ampalaya", "bitter gourd"]),
     (["string bean", "sitaw"], ["sitaw", "asparagus bean"]),
-    (["snap bean", "baguio beans"], ["snap bean"]),
+    (["snap bean", "baguio bean"], ["snap bean", "baguio bean"]),
+    (["bottle gourd", "upo"], ["upo", "bottle gourd"]),
+    (["zucchini"], ["zucchini"]),
+    (["mustard"], ["mustard"]),
     (["rice", "palay"], ["rice", "palay"]),
-    (["corn", "mais", "maize"], ["corn", "maize"]),
-    (["tomato", "kamatis"], ["tomato"]),
-    (["eggplant", "talong"], ["eggplant", "talong"]),
+    (["corn", "maize"], ["corn", "maize"]),
+    (["tomato"], ["tomato"]),
+    (["eggplant"], ["eggplant"]),
     (["squash", "kalabasa"], ["squash", "kalabasa"]),
     (["pechay"], ["pechay"]),
-    (["cabbage", "repolyo"], ["cabbage"]),
+    (["cabbage"], ["cabbage"]),
     (["okra"], ["okra"]),
     (["sili", "pepper", "chili"], ["pepper", "sili"]),
     (["strawberry", "strawberries"], ["strawberry", "strawberries"]),
-    (["potato", "patatas"], ["potato"]),
+    (["potato"], ["potato"]),
     (["kangkong"], ["kangkong"]),
     (["lettuce"], ["lettuce"]),
     (["onion", "sibuyas"], ["onion"]),
-    (["garlic", "bawang"], ["garlic"]),
-    (["coffee", "kape"], ["coffee"]),
-    (["mango", "mangga"], ["mango"]),
-    (["banana", "saging"], ["banana"]),
-    (["coconut", "niyog"], ["coconut"]),
+    (["garlic"], ["garlic"]),
+    (["coffee"], ["coffee"]),
+    (["mango"], ["mango"]),
+    (["banana"], ["banana"]),
+    (["coconut"], ["coconut"]),
     (["cacao"], ["cacao"]),
     (["papaya"], ["papaya"]),
-    (["pineapple", "pinya"], ["pineapple"]),
+    (["pineapple"], ["pineapple"]),
     (["calamansi"], ["calamansi"]),
     (["durian"], ["durian"]),
     (["lanzones"], ["lanzones"]),
@@ -202,88 +206,35 @@ CROP_GROUPS = [
 # "rice hull", "corn stover" or "coconut water" are farm materials,
 # not questions about growing rice, corn or coconut
 MATERIAL_PATTERN = re.compile(
-    r"\b(?:rice|palay|corn|mais|maize|coconut|niyog|banana|saging|coffee|kape)\s+"
+    r"\b(?:rice|palay|corn|maize|coconut|banana|coffee)\s+"
     r"(?:hulls?|husks?|straw|bran|stover|cobs?|water|wash|meat|oil|bracts?|"
-    r"trunks?|stalks?|peels?|grounds|shells?|coir|dust)\b",
+    r"trunks?|stalks?|peels?|grounds|shells?|coir|dust)\b"
+    # "chicken manure" or "fish bones" are farm materials too
+    r"|\b(?:chicken|poultry|cow|cattle|carabao|goat|sheep|hog|pig|rabbit|fish|duck)\s+"
+    r"(?:manure|dung|droppings|bones?|meal|oil|waste|amino)\b",
     re.IGNORECASE
 )
 
-# Filipino farming words, so Filipino questions find English sections
-FILIPINO_WORDS = [
-    (r"magtanim|pagtatanim|itanim|tanim", "plant grow"),
-    (r"mag-?alaga|pag-?aalaga|alagaan", "raise care"),
-    (r"pataba|abono", "fertilizer"),
-    (r"peste|insekto", "pest insect"),
-    (r"sakit", "disease"),
-    (r"pag-?ani|anihin|ani", "harvest"),
-    (r"lupa", "soil"),
-    (r"pagkain|pakain", "feed"),
-    (r"binhi|buto", "seed"),
-    (r"patubig|tubig|diligan", "water irrigation"),
-]
-
 # Other names for things in the documents, added to the search:
-# (term, what the documents call it, match upper/lower case exactly).
-# The knowledge base's ABBREVIATIONS and "Filipino / Local Names"
-# tables are added to these when Farmora starts (load_term_aliases).
-EXTRA_TERM_ALIASES = [
+# (term, what the documents call it, match upper/lower case exactly)
+TERM_ALIASES = [
     ("mokusaku", "wood vinegar", False),
     ("mokusako", "wood vinegar", False),
+    ("IMO", "Indigenous Microorganisms", True),
+    ("FPJ", "Fermented Plant Juice", True),
+    ("FFJ", "Fermented Fruit Juice", True),
+    ("FAA", "Fish Amino Acid", True),
+    ("OHN", "Oriental Herbal Nutrient", True),
+    ("LABS", "Lactic Acid Bacteria Serum", True),
+    ("CalPhos", "Calcium Phosphate", False),
+    ("SSNM", "Site-Specific Nutrient Management", True),
+    ("IFS", "Integrated Farming System", True),
+    ("ASF", "African Swine Fever", True),
+    ("GAP", "Good Agricultural Practices", True),
+    ("IPM", "Integrated Pest Management", True),
+    ("MOET", "Minus-One Element Technique", True),
+    ("LCC", "Leaf Color Chart", True),
 ]
-
-
-def table_rows(text, first_header):
-    # The rows of the Markdown table whose header starts with first_header
-    rows = []
-    in_table = False
-    for line in text.split("\n"):
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if line.strip().startswith("|") and cells and cells[0].lower() == first_header.lower():
-            in_table = True
-            continue
-        if in_table:
-            if not line.strip().startswith("|"):
-                break
-            if re.fullmatch(r"[\s|:\-]+", line):
-                continue
-            if len(cells) >= 2:
-                rows.append((cells[0], cells[1]))
-    return rows
-
-
-def load_term_aliases():
-    # Reads the ABBREVIATIONS and "Filipino / Local Names" tables of the
-    # knowledge base, e.g. "FPJ" -> "Fermented Plant Juice",
-    # "Kamote / camote" -> "Sweet potato"
-    aliases = list(EXTRA_TERM_ALIASES)
-    try:
-        with open(DOCUMENT_FILE, encoding="utf-8") as file:
-            text = file.read()
-    except OSError:
-        return aliases
-
-    def clean(value):
-        value = re.sub(r"\([^)]*\)", "", value).replace("*", "")
-        return " ".join(value.split()).strip(" .;")
-
-    tables = [("Abbreviation", True), ("Local name", False)]
-    for first_header, case_sensitive in tables:
-        for left, right in table_rows(text, first_header):
-            terms = [clean(term) for term in re.split(r"\s*[/,]\s*", left) if clean(term)]
-            meanings = [clean(meaning) for meaning in re.split(r"\s*[/,]\s*", clean(right)) if clean(meaning)]
-            if not meanings:
-                continue
-            for index, term in enumerate(terms):
-                if len(term) < 3:
-                    continue
-                # "IMO, FPJ, FFJ" lines up with "Indigenous Microorganisms,
-                # Fermented Plant Juice, ..."; otherwise use the whole meaning
-                meaning = meanings[index] if len(terms) == len(meanings) else clean(right)
-                aliases.append((term, meaning, case_sensitive))
-    return aliases
-
-
-TERM_ALIASES = load_term_aliases()
 
 # Planting-time questions need sections that really give a planting
 # time, not wet/dry-season fertilizer or spacing notes
@@ -335,7 +286,7 @@ if len(passages.get(limit=1)["ids"]) == 0:
 # Writes the answers. Low temperature: stay close to the document text.
 answer_llm = ChatOllama(
     model=MODEL_NAME,
-    temperature=0.1,
+    temperature=0,
     num_ctx=CONTEXT_WINDOW,
     num_predict=MAX_ANSWER_TOKENS,
     keep_alive="30m"
@@ -443,17 +394,12 @@ def crops_in_question(question):
 
 def make_search_question(question):
     # Adds the documents' words to the search:
-    #   "what is pigery"           -> "what is pigery hog"
-    #   "paano magtanim ng kamatis" -> "... tomato plant grow"
+    #   "what is pigery" -> "what is pigery hog"
     extra = []
 
     for document_words in crops_in_question(question):
         if not any(word_in(word, question) for word in document_words):
             extra.append(document_words[0])
-
-    for pattern, english in FILIPINO_WORDS:
-        if re.search(r"\b(?:" + pattern + r")\b", question, re.IGNORECASE):
-            extra.append(english)
 
     # "what is mokusaku" -> "... wood vinegar", "what is FPJ" -> "... Fermented Plant Juice"
     for term, meaning, case_sensitive in TERM_ALIASES:
@@ -472,6 +418,12 @@ def is_about_crops(metadata, text, crops):
     # name names it, or its text mentions it more than once (a hog
     # guide that mentions corn once as feed is not a corn guide)
     if len(crops) == 0:
+        return True
+
+    # A general guide (composting, concoctions, botanical pesticides,
+    # food safety ...) has no crop of its own and is always kept:
+    # "How do I make FPJ from kangkong?" is answered by the FPJ section
+    if metadata.get("crop", "") == "":
         return True
 
     label = " ".join([metadata["document"], metadata["subject"], metadata["section"]])
@@ -665,9 +617,14 @@ def find_context(question):
         text = text_by_id.get(metadata["section_id"], "").strip()
         room = MAX_ANSWER_CHARACTERS - used
 
-        if text == "" or room < 300:
+        if text == "":
+            continue
+        if room < 300:
+            print(f"  [!] Left out (no room): {metadata['document']} / {metadata['section']}")
             continue
         if len(text) > room:
+            print(f"  [!] Cut to fit: {metadata['document']} / {metadata['section']} "
+                  f"({room} of {len(text)} characters kept)")
             text = text[:room].rsplit("\n", 1)[0] + "\n[...]"
 
         used = used + len(text)
@@ -733,35 +690,16 @@ def list_sources(context):
 
 
 # ---------------------------------------------------------------
-# Step 4: The AI writes the answer from the sections
+# Step 4: The AI chooses the lines that answer the question
 # ---------------------------------------------------------------
 
-SYSTEM_PROMPT = """You are Farmora, a friendly and knowledgeable agricultural extension worker helping Filipino farmers, students and gardeners.
-
-With each question you get FARM NOTES taken from Department of Agriculture leaflets. The FARM NOTES are the only things you know.
-
-STRICT RULES
-1. Every sentence you write must be stated in the FARM NOTES. Reword and organise them clearly, but never add a fact, number, name, reason, benefit, example or piece of advice that the FARM NOTES don't state, even if you know it is true. If you are not sure something is in the FARM NOTES, leave it out.
-2. Copy numbers, rates, doses, measurements, units and names exactly as written.
-3. Use only the parts of the FARM NOTES that answer the question. Skip unrelated parts. Never present notes about one crop or animal as advice for another.
-4. If the question asks about something specific that the FARM NOTES don't cover, answer the rest, then name what is missing in one short sentence, e.g. "I don't have details on feeding layers." Don't add this sentence when nothing is missing.
-5. If the FARM NOTES don't answer the question at all, reply with exactly this sentence and nothing else:
-{MODEL_REFUSAL}
-6. Some FARM NOTES were copied from leaflets and may be jumbled. Use only what is clear.
-7. Never mention the FARM NOTES, notes, leaflets, documents or sources, never copy the [About ...] labels, and never write "according to". Just answer like a person who knows.
-
-HOW TO WRITE
-- Start with one or two plain sentences that answer the question directly. No heading before them.
-- Then organise the rest with ### headings.
-- Use numbered lists for steps, in order, with their amounts and timings.
-- Use bullet points for benefits, materials, symptoms and tips. Keep each bullet to one fact from the FARM NOTES.
-- Write short, clear, warm sentences in simple English. If the question is in Filipino or Taglish, answer in simple Filipino."""
-SYSTEM_PROMPT = SYSTEM_PROMPT.replace("{MODEL_REFUSAL}", MODEL_REFUSAL)
+# The system prompt (Farmora's persona and rules) is in the Modelfile.
+# After editing it, run:  ollama create farming-guide -f Modelfile
 
 
 def section_title(item):
-    # "7.9 Wood Vinegar (Mokusaku)" -> "Wood Vinegar (Mokusaku)", plus the
-    # subsection name when it adds something ("... - Fish Amino Acid (FAA)")
+    # "4.5 Tomato Production (...)" + "Tomato Planting"
+    # -> "Tomato Production (...) - Tomato Planting"
     title = re.sub(r"^\d+(?:\.\d+)*\s+", "", item["document"])
     section = base_section_name(item["section"])
     if section and section.lower() not in title.lower():
@@ -769,38 +707,47 @@ def section_title(item):
     return title
 
 
-def format_notes(context):
-    # Each block says which crop or animal and which topic it is about,
-    # with its full heading, so other names in it ("Mokusaku") are known.
-    # No section numbers the model could copy into the answer.
+def note_lines(text):
+    # The lines of a section: every list item or paragraph is one line
+    lines = []
+    for line in tidy_text(text).split("\n"):
+        line = line.strip()
+        if line and line != "[...]":
+            lines.append(line)
+    return lines
+
+
+def number_notes(context):
+    # Gives every line of the sections an ID (S1, S2, ...).
+    # Returns the FARM NOTES for the AI and {ID: (line, section)}.
     blocks = []
+    lines_by_id = {}
     for item in context:
-        blocks.append(f"[About {section_title(item)}]\n{tidy_text(item['text'])}")
-    return "\n\n".join(blocks)
+        block = [f"[About {section_title(item)}]"]
+        for line in note_lines(item["text"]):
+            line_id = f"S{len(lines_by_id) + 1}"
+            lines_by_id[line_id] = (line, item)
+            block.append(f"[{line_id}] {line}")
+        blocks.append("\n".join(block))
+    return "\n\n".join(blocks), lines_by_id
 
 
-def build_messages(question, search_question, context, unknown=()):
+def build_messages(question, search_question, notes):
     meaning = ""
     if search_question.strip().lower() != question.strip().lower():
         meaning = f"\n(The question means: {search_question})"
 
-    if unknown:
-        meaning = meaning + (
-            "\n(The FARM NOTES have nothing about " + " or ".join(unknown) +
-            ". Say in one sentence that you don't have details on " +
-            " or ".join(unknown) + ", and don't mention them anywhere else.)"
-        )
-
     user_message = f"""FARM NOTES:
 
-{format_notes(context)}
+{notes}
 
 QUESTION:
 {question}{meaning}
 
-Answer the question using only the FARM NOTES."""
+Reply with the IDs of the lines that answer the question, or NONE."""
 
-    return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=user_message)]
+    # No system message here: the Modelfile's SYSTEM prompt is used
+    return [HumanMessage(content=user_message)]
 
 
 def format_history(history):
@@ -818,16 +765,11 @@ def format_history(history):
 
 def rewrite_question(question, history):
     # For the search only (the answer still comes only from the documents):
-    #   - "what about the second step?" -> a question that stands on its own
-    #   - "Paano magtanim ng kamatis?" -> "How do I plant tomatoes?", because
-    #     the documents are in English
-    filipino = is_filipino(question)
-    if not history and not filipino:
+    #   "what about the second step?" -> a question that stands on its own
+    if not history:
         return question
 
-    conversation = "(no earlier messages)"
-    if history:
-        conversation = format_history(history[-HISTORY_FOR_REWRITE:])
+    conversation = format_history(history[-HISTORY_FOR_REWRITE:])
 
     messages = [
         SystemMessage(content=(
@@ -841,7 +783,7 @@ Latest user question:
 {question}
 
 Rewrite the latest user question as one standalone question in English.
-Translate Filipino or Taglish into English. Replace words like "it", "that",
+Replace words like "it", "that",
 "this crop" or "the second step" with what they refer to. If it is already
 a clear English question, return it unchanged. Return only the question on
 one line.""")
@@ -873,16 +815,52 @@ def is_connection_problem(problem):
     return "connect" in text or "refused" in text or "ollama" in text
 
 
+# "S3", "s3", and ranges such as "S3-S6", "S3–S6" or "S3 to S6"
+ID_PATTERN = re.compile(r"\bS(\d+)(?:\s*(?:-|–|to)\s*S(\d+))?\b", re.IGNORECASE)
+MAX_CHOSEN_LINES = 20          # most lines shown in one answer
+
+# Added when the user named a crop or animal the sections don't cover
+MISSING_DETAILS = "I don't have details on {}."
+
+
+def chosen_ids(reply, lines_by_id):
+    # "S3, S4, S7" -> ["S3", "S4", "S7"]; "S3-S6" -> S3, S4, S5, S6.
+    # Unknown or repeated IDs are skipped. A reply that starts with
+    # NONE is a refusal, even if it mentions an ID afterwards.
+    if re.match(r"\s*NONE\b", reply, re.IGNORECASE):
+        return []
+    ids = []
+    for first, last in ID_PATTERN.findall(reply):
+        start = int(first)
+        end = int(last) if last else start
+        if end < start:
+            end = start                      # "S9-S2" is not a range: keep S9 only
+        end = min(end, start + MAX_CHOSEN_LINES)
+        for number in range(start, end + 1):
+            line_id = f"S{number}"
+            if line_id in lines_by_id and line_id not in ids:
+                ids.append(line_id)
+    return ids[:MAX_CHOSEN_LINES]
+
+
+def line_with_heading(line_id, lines_by_id, last_heading, first):
+    # One chosen line, word for word. A heading is added before it when
+    # it comes from a different section than the line before.
+    line, item = lines_by_id[line_id]
+    heading = base_section_name(item["section"])
+    text = ""
+    if heading != last_heading:
+        text = ("" if first else "\n") + f"### {heading}\n\n"
+    return text + line + "\n", heading
+
+
 def write_answer(question, search_question, context):
-    # Streams the AI's answer, sentence by sentence, keeping only the
-    # sentences the documents support. Yields text, then a final
-    # ("sources", [...]) tuple.
-    all_crop_words = sorted({word for user_words, document_words in CROP_GROUPS
-                             for word in user_words + document_words})
-    checker = GroundingChecker(embedding_model, context, question, all_crop_words)
-    stream = StreamingChecker(checker)
-    shown = ""
-    raw = ""
+    # The AI chooses which lines of the sections answer the question,
+    # replying with their IDs ("S3, S4, S7"). The reply is streamed:
+    # each line is shown, word for word, as soon as its ID has arrived,
+    # while the AI is still choosing the rest.
+    # Yields text, then a final ("sources", [...]) tuple.
+    notes, lines_by_id = number_notes(context)
 
     # Crops or animals the user named that no section is about
     unknown = []
@@ -890,39 +868,49 @@ def write_answer(question, search_question, context):
         if not any(is_about_crops(item, item["text"], [document_words]) for item in context):
             unknown.append(document_words[0])
 
-    messages = build_messages(question, search_question, context, unknown)
+    reply = ""
+    shown = []
+    last_heading = None
 
-    for chunk in answer_llm.stream(messages):
-        if not chunk.content:
-            continue
-        raw = raw + chunk.content
-
-        # The model refused: pass the fixed sentence on unchanged
-        if raw.lstrip().startswith("I'm sorry") or raw.lstrip().startswith("I’m sorry"):
-            continue
-
-        text = stream.add(chunk.content)
-        if text:
-            shown = shown + text
+    def new_lines(ids):
+        # Lines of IDs not shown yet
+        nonlocal last_heading
+        for line_id in ids:
+            if line_id in shown:
+                continue
+            text, last_heading = line_with_heading(line_id, lines_by_id, last_heading, not shown)
+            shown.append(line_id)
             yield text
 
-    if raw.lstrip().startswith(("I'm sorry", "I’m sorry")):
+    for chunk in answer_llm.stream(build_messages(question, search_question, notes)):
+        if not chunk.content:
+            continue
+        reply = reply + chunk.content
+        # An ID is complete once something other than a digit follows it
+        # ("S1" could still become "S12")
+        complete = chosen_ids(reply[:len(reply) - len(re.search(r"\d*$", reply).group())], lines_by_id)
+        yield from new_lines(complete)
+
+    # The last ID has nothing after it
+    yield from new_lines(chosen_ids(reply, lines_by_id))
+
+    print("\n========== MODEL REPLY ==========")
+    print(reply.strip())
+    print(f"=== {len(shown)} line(s) chosen ===\n")
+
+    if not shown:
         yield ("refused", [])
         return
 
-    text = stream.finish()
-    if text:
-        shown = shown + text
-        yield text
+    if unknown:
+        yield "\n" + MISSING_DETAILS.format(" or ".join(unknown))
 
-    print("\n========== MODEL ANSWER (as written) ==========")
-    print(raw.strip())
-    print(f"=== {len(checker.dropped)} sentence(s) dropped by the grounding check ===\n")
-
-    if shown.strip() == "":
-        yield ("refused", [])
-    else:
-        yield ("sources", checker.sources())
+    sources = []
+    for line_id in shown:
+        document = lines_by_id[line_id][1]["document"]
+        if document not in sources:
+            sources.append(document)
+    yield ("sources", sources)
 
 
 def generate_response_stream(question, history=None):
@@ -998,7 +986,7 @@ def generate_response_stream(question, history=None):
 
 
 # ---------------------------------------------------------------
-# Step 4: Suggest follow-up questions
+# Step 5: Suggest follow-up questions
 # Made from the names of other sections in the same documents, so
 # every suggestion is something the documents cover.
 # ---------------------------------------------------------------

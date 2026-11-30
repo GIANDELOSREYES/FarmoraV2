@@ -720,23 +720,113 @@ async function regenerateAnswer() {
     await streamAnswer(`/api/chats/${currentChatId}/regenerate`, {});
 }
 
+// Shows the answer a few words at a time, however fast it arrives.
+// Farmora's answers are lines copied from the knowledge base, so they can
+// arrive almost all at once; this keeps the reply readable as it appears.
+const REVEAL_MIN_CHARACTERS = 3;   // smallest step per frame (about 180 characters a second)
+const REVEAL_CATCH_UP_FRAMES = 90; // a backlog is shown within about 1.5 seconds
+
+function createRevealer(answerBox) {
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let text = "";          // everything received so far
+    let shown = 0;          // characters on screen
+    let frame = null;
+    let finishing = false;
+    let resolveFinished;
+    const finished = new Promise((resolve) => { resolveFinished = resolve; });
+
+    function render() {
+        answerBox.innerHTML = markdownToHtml(text.slice(0, shown));
+        if (shown < text.length || !finishing) {
+            addCursor(answerBox);
+        }
+        followAnswer();
+    }
+
+    function showAll() {
+        shown = text.length;
+        render();
+    }
+
+    function step() {
+        frame = null;
+        const backlog = text.length - shown;
+
+        if (backlog > 0) {
+            let next = shown + Math.max(REVEAL_MIN_CHARACTERS, Math.ceil(backlog / REVEAL_CATCH_UP_FRAMES));
+            // End each step on a whole word
+            const space = text.slice(next).search(/\s/);
+            next = space === -1 ? text.length : next + space;
+            shown = Math.min(next, text.length);
+            render();
+        }
+
+        if (shown < text.length) {
+            frame = requestAnimationFrame(step);
+        } else if (finishing) {
+            resolveFinished();
+        }
+    }
+
+    return {
+        // New text arrived from the server
+        update(newText) {
+            text = newText;
+            if (reduceMotion || document.hidden) {
+                showAll();
+            } else if (frame === null) {
+                frame = requestAnimationFrame(step);
+            }
+        },
+        // The server has finished; resolves once everything is on screen
+        finish() {
+            finishing = true;
+            if (reduceMotion || document.hidden || shown >= text.length) {
+                if (frame !== null) cancelAnimationFrame(frame);
+                frame = null;
+                showAll();
+                resolveFinished();
+            }
+            return finished;
+        },
+        // Stop pressed or an error: freeze what is on screen
+        stop() {
+            if (frame !== null) cancelAnimationFrame(frame);
+            frame = null;
+            resolveFinished();
+        }
+    };
+}
+
+// Changes the waiting message with a short fade
+function setWaitStatus(text) {
+    const status = document.getElementById("wait-status");
+    if (!status) return;
+    status.style.opacity = "0";
+    setTimeout(() => {
+        status.textContent = text;
+        status.style.opacity = "1";
+    }, 150);
+}
+
 // Sends a request, then shows the answer word by word as it arrives
 async function streamAnswer(url, data) {
     const chatId = currentChatId;
 
-    // Add an empty answer bubble with "thinking" dots
+    // Add an answer bubble with "thinking" dots and a status line
     emptyState.classList.add("hidden");
     messagesBox.insertAdjacentHTML("beforeend", `
         <div class="message flex gap-3 mt-4">
             ${AVATAR}
-            <div id="live-answer" class="markdown-content min-w-0 flex-1 px-5 py-4 rounded-2xl rounded-tl-md bg-surface border border-line shadow-sm break-words leading-relaxed">
+            <div id="live-answer" class="live-answer is-streaming markdown-content min-w-0 flex-1 px-5 py-4 rounded-2xl rounded-tl-md bg-surface border border-line shadow-sm break-words leading-relaxed">
                 <div class="flex items-center gap-3 py-2">
                     <div class="thinking"><span></span><span></span><span></span></div>
-                    <span id="wait-status" class="text-sm text-muted" aria-live="polite"></span>
+                    <span id="wait-status" class="wait-status text-sm text-muted" aria-live="polite">Searching the farming guides…</span>
                 </div>
             </div>
         </div>`);
     const answerBox = document.getElementById("live-answer");
+    const revealer = createRevealer(answerBox);
     scrollToBottom();
 
     stopController = new AbortController();
@@ -744,19 +834,14 @@ async function streamAnswer(url, data) {
 
     let answer = "";
     let finished = false;
+    let receivedText = false;
 
-    // Tell the user what's happening while they wait for the first words
+    // Tell the user what's happening while they wait for the answer
     const waitMessages = [
-        [0, "Looking through farming guides…"],
-        [4000, "Writing your answer…"],
-        [15000, "Still working on it. Detailed answers take a little longer…"]
+        [2500, "Choosing the right information…"],
+        [15000, "Still working on it. Longer answers take a little more time…"]
     ];
-    const waitTimers = waitMessages.map(([delay, text]) => setTimeout(() => {
-        const status = document.getElementById("wait-status");
-        if (status) {
-            status.textContent = text;
-        }
-    }, delay));
+    const waitTimers = waitMessages.map(([delay, text]) => setTimeout(() => setWaitStatus(text), delay));
 
     try {
         const response = await fetch(url, {
@@ -788,14 +873,21 @@ async function streamAnswer(url, data) {
                 ? answer
                 : answer.slice(0, markerIndex);
 
-            answerBox.innerHTML = markdownToHtml(visibleAnswer);
-            addCursor(answerBox);
-            followAnswer();
+            if (visibleAnswer.trim() !== "") {
+                if (!receivedText) {
+                    receivedText = true;
+                    waitTimers.forEach(clearTimeout);
+                }
+                revealer.update(visibleAnswer);
+            }
         }
 
+        // Let the last words appear before the chat is reloaded
+        await revealer.finish();
         finished = true;
 
     } catch (error) {
+        revealer.stop();
         // error.name is "AbortError" when the user pressed Stop
         if (error.name !== "AbortError") {
             answerBox.textContent = "Sorry, something went wrong. Please try again.";
@@ -804,6 +896,7 @@ async function streamAnswer(url, data) {
     }
 
     waitTimers.forEach(clearTimeout);
+    answerBox.classList.remove("is-streaming");
     const cursor = answerBox.querySelector(".live-cursor");
     if (cursor) {
         cursor.remove();
@@ -816,7 +909,7 @@ async function streamAnswer(url, data) {
     }
 
     // Reload the chat from the database (to get message ids and sources)
-        if (chatId === currentChatId) {
+    if (chatId === currentChatId) {
         // Remember where the user was reading
         const keepPlace = !isNearBottom();
         const place = chatContainer.scrollTop;
