@@ -3,11 +3,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#1e4d2b">
+    <meta name="theme-color" content="#2f7d32">
     <title>Farmora</title>
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.ico') }}" sizes="any">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/apple-touch-icon.png') }}">
+
+    <!-- Apply the saved theme before anything is drawn (no flash) -->
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem("farmora-theme");
+                var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+                document.documentElement.classList.toggle("dark", dark);
+                document.documentElement.style.colorScheme = dark ? "dark" : "light";
+            } catch (error) { }
+        })();
+    </script>
+
     <script src="{{ url_for('static', filename='vendor/tailwind.js') }}"></script>
 
     <style type="text/tailwindcss">
@@ -16,77 +29,149 @@
             src: url("{{ url_for('static', filename='fonts/poppins.regular.ttf') }}");
             font-weight: 400;
         }
-
         @font-face {
             font-family: 'poppins';
             src: url("{{ url_for('static', filename='fonts/poppins.semibold.ttf') }}");
             font-weight: 600;
         }
 
+        /* Every colour comes from the theme variables defined below,
+           so each utility (bg-surface, text-muted ...) follows Light / Dark mode. */
         @theme {
-            --color-nudeGray: #f6f2e7;   /* cream, like dry soil and straw */
-            --color-greenSolid: #3d8b37; /* leaf green */
-            --color-darkGreen: #1e4d2b;  /* forest green */
-            --color-sprout: #a7c957;     /* young sprout */
-            --color-wheat: #e8d9b0;      /* ripe wheat */
-            --color-soil: #8a5a36;       /* soil brown */
+            --color-page: var(--c-page);
+            --color-surface: var(--c-surface);
+            --color-surface2: var(--c-surface2);
+            --color-line: var(--c-line);
+            --color-ink: var(--c-ink);
+            --color-muted: var(--c-muted);
+            --color-brand: var(--c-brand);
+            --color-btn: var(--c-btn);
+            --color-btnHover: var(--c-btn-hover);
+            --color-tint: var(--c-tint);
+            --color-bubble: var(--c-bubble);
+            --color-danger: var(--c-danger);
             --font-poppins: 'poppins';
-            --shadow-greenFade: 10px 0px 100px 20px rgba(61, 139, 55, 0.12);
         }
     </style>
 
     <style>
-        /* Formatting for answers rendered from Markdown */
+        /* =========================================================
+           THEME TOKENS  (change colours here, nowhere else)
+           ========================================================= */
+        :root {
+            --c-page: #f6f8f3;        /* app background */
+            --c-surface: #ffffff;     /* cards, sidebar, inputs */
+            --c-surface2: #eef3e8;    /* hover and subtle fills */
+            --c-line: #dfe6d7;        /* borders and dividers */
+            --c-ink: #17251b;         /* main text */
+            --c-muted: #566659;       /* secondary text (AA on white) */
+            --c-brand: #2e7d32;       /* icons and accents */
+            --c-btn: #2e7d32;         /* primary buttons (white text) */
+            --c-btn-hover: #1e5e22;
+            --c-tint: #e6f1df;        /* active chat, soft green fills */
+            --c-bubble: #1e5e22;      /* your messages (white text) */
+            --c-danger: #c62828;
+            --c-code: #eef3e8;
+            --c-quote-bg: #f6f1e0;
+            --c-quote-line: #b8923a;
+            --c-quote-ink: #5b4630;
+            --shadow: 0 1px 2px rgba(23, 37, 27, 0.06), 0 4px 14px rgba(23, 37, 27, 0.05);
+            --radius: 1rem;
+        }
+        html.dark {
+            --c-page: #0e1511;
+            --c-surface: #151f19;
+            --c-surface2: #1d2a22;
+            --c-line: #2a3a30;
+            --c-ink: #e9f1eb;
+            --c-muted: #9fb2a5;
+            --c-brand: #6fcf74;
+            --c-btn: #2e7d32;
+            --c-btn-hover: #38933c;
+            --c-tint: #1f3326;
+            --c-bubble: #2a6b2f;
+            --c-danger: #ef7a7a;
+            --c-code: #1d2a22;
+            --c-quote-bg: #25231a;
+            --c-quote-line: #c9a54a;
+            --c-quote-ink: #e6d9b8;
+            --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.25);
+        }
+
+        body { background: var(--c-page); color: var(--c-ink); }
+        html, body { transition: background-color 0.2s ease, color 0.2s ease; }
+
+        /* ---------- Icons (Lucide, one colour: Farmora green) ---------- */
+        .icon { width: 1.125rem; height: 1.125rem; flex-shrink: 0; color: var(--c-brand); }
+        .icon-sm { width: 1rem; height: 1rem; }
+        .icon-lg { width: 1.375rem; height: 1.375rem; }
+        .icon-white { color: #fff; }               /* icons that sit on a green button */
+
+        /* Icon-only buttons */
+        .icon-btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 2.25rem; height: 2.25rem; border-radius: 0.75rem;
+            border: 1px solid transparent; background: transparent; cursor: pointer;
+            transition: background-color 0.15s, border-color 0.15s;
+        }
+        .icon-btn:hover { background: var(--c-surface2); border-color: var(--c-line); }
+        .icon-btn.danger:hover .icon { color: var(--c-danger); }
+        .icon-btn:focus-visible, .chat-item:focus-visible, button:focus-visible {
+            outline: 2px solid var(--c-brand); outline-offset: 2px;
+        }
+
+        /* Theme toggle shows the icon of the mode you will switch TO */
+        .theme-sun { display: none; }
+        html.dark .theme-sun { display: block; }
+        html.dark .theme-moon { display: none; }
+
+        /* ---------- Answers rendered from Markdown ---------- */
+        .markdown-content { color: var(--c-ink); font-size: 0.95rem; line-height: 1.7; }
         .markdown-content ul { list-style-type: disc; padding-left: 1.5rem; margin: 0.75rem 0; }
         .markdown-content ol { list-style-type: decimal; padding-left: 1.5rem; margin: 0.75rem 0; }
-        .markdown-content li { margin-bottom: 0.5rem; }
+        .markdown-content li { margin-bottom: 0.4rem; }
+        .markdown-content li::marker { color: var(--c-brand); font-weight: 600; }
         .markdown-content p { margin-bottom: 0.75rem; }
         .markdown-content p:last-child { margin-bottom: 0; }
         .markdown-content strong { font-weight: 600; }
-        .markdown-content h1, .markdown-content h2, .markdown-content h3, .markdown-content h4 { font-weight: 600; margin: 1.25rem 0 0.5rem; color: #1e4d2b; }
-        .markdown-content h1 { font-size: 1.35rem; }
-        .markdown-content h2::before, .markdown-content h3::before {
-            content: ""; display: inline-block; width: 0.6em; height: 0.6em; margin-right: 0.5em;
-            background: #a7c957; border-radius: 0 100% 0 100%; transform: translateY(-0.05em);
+        .markdown-content a { color: var(--c-brand); text-decoration: underline; text-underline-offset: 2px; }
+        .markdown-content h1, .markdown-content h2, .markdown-content h3, .markdown-content h4 {
+            font-weight: 600; margin: 1.25rem 0 0.5rem; color: var(--c-ink); line-height: 1.35;
         }
-        .markdown-content h2 { font-size: 1.2rem; }
-        .markdown-content h3 { font-size: 1.08rem; }
+        .markdown-content h1 { font-size: 1.3rem; }
+        .markdown-content h2 { font-size: 1.15rem; }
+        .markdown-content h3 { font-size: 1.05rem; }
         .markdown-content h4 { font-size: 1rem; }
         .markdown-content > :first-child { margin-top: 0; }
         .markdown-content li > ul, .markdown-content li > ol { margin: 0.4rem 0; }
-        .markdown-content code { background: #f1ecdd; padding: 0.1rem 0.3rem; border-radius: 0.3rem; }
-        .markdown-content blockquote { border-left: 3px solid #c9a54a; background: #fbf5e3; padding: 0.6rem 0.9rem; border-radius: 0 0.75rem 0.75rem 0; color: #5b4630; margin: 0.75rem 0; }
+        .markdown-content code { background: var(--c-code); color: var(--c-ink); padding: 0.1rem 0.35rem; border-radius: 0.35rem; font-size: 0.88em; }
+        .markdown-content pre { background: var(--c-code); padding: 0.75rem 1rem; border-radius: 0.75rem; overflow-x: auto; margin: 0.75rem 0; }
+        .markdown-content pre code { padding: 0; background: transparent; }
+        .markdown-content blockquote {
+            border-left: 3px solid var(--c-quote-line); background: var(--c-quote-bg); color: var(--c-quote-ink);
+            padding: 0.6rem 0.9rem; border-radius: 0 0.75rem 0.75rem 0; margin: 0.75rem 0;
+        }
         .markdown-content table { border-collapse: collapse; margin: 0.75rem 0; display: block; overflow-x: auto; max-width: 100%; }
-        .markdown-content th, .markdown-content td { border: 1px solid #e7dfc8; padding: 0.4rem 0.7rem; text-align: left; }
-        .markdown-content th { background: #eef4e4; color: #1e4d2b; }
+        .markdown-content th, .markdown-content td { border: 1px solid var(--c-line); padding: 0.45rem 0.75rem; text-align: left; }
+        .markdown-content th { background: var(--c-tint); color: var(--c-ink); font-weight: 600; }
+        .markdown-content hr { border: 0; border-top: 1px solid var(--c-line); margin: 1.25rem 0; }
 
-        /* Blinking cursor that follows the last word while Farmora is typing */
+        /* Blinking cursor while Farmora is typing */
         .live-cursor {
-            display: inline-block;
-            width: 0.5em;
-            height: 1.1em;
-            margin-left: 3px;
-            vertical-align: -0.18em;
-            border-radius: 2px;
-            background: #3d8b37;
+            display: inline-block; width: 0.5em; height: 1.1em; margin-left: 3px;
+            vertical-align: -0.18em; border-radius: 2px; background: var(--c-brand);
             animation: blink 1s steps(2, start) infinite;
         }
         @keyframes blink { to { visibility: hidden; } }
 
-        /* Green bullets and numbers, dividers */
-        .markdown-content li::marker { color: #3d8b37; font-weight: 600; }
-        .markdown-content hr { border: 0; border-top: 1px dashed #d8ccaa; margin: 1.25rem 0; }
-
-        /* "I'm sorry..." answers look different from normal answers */
+        /* "I couldn't find that..." answers */
         .refusal-card {
-            background: #fbf5e3;
-            border: 1px solid #e8d9b0;
-            color: #5b4630;
-            border-radius: 1rem;
-            padding: 0.9rem 1.1rem !important;
+            background: var(--c-quote-bg) !important; border-color: var(--c-quote-line) !important;
+            color: var(--c-quote-ink) !important; padding: 0.9rem 1.1rem !important;
         }
+        .refusal-card * { color: inherit; }
 
-        /* Sidebar slides away on wide screens when hidden */
+        /* ---------- Sidebar ---------- */
         #sidebar { transition: transform 0.2s ease, margin-left 0.2s ease; }
         @media (min-width: 768px) {
             body.sidebar-collapsed #sidebar { margin-left: -18rem; }
@@ -94,50 +179,46 @@
             body.sidebar-collapsed #open-sidebar { display: inline-flex; }
         }
         @media (prefers-reduced-motion: reduce) { #sidebar { transition: none; } }
+        #chat-container, #chat-list { scrollbar-width: thin; scrollbar-color: var(--c-line) transparent; }
 
-        /* Thin, quiet scrollbars */
-        #chat-container, #chat-list { scrollbar-width: thin; scrollbar-color: #d8ccaa transparent; }
-
-        /* Faint sprouts on the background, like a field seen from above */
-        body { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cg fill='none' stroke='%233d8b37' stroke-opacity='0.08' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M30 46v-14M30 36c-7-2-10-8-10-14 7 1 10 6 10 14M30 33c6-3 10-7 11-14-7 0-10 6-11 14'/%3E%3Cpath d='M100 116v-14M100 106c-7-2-10-8-10-14 7 1 10 6 10 14M100 103c6-3 10-7 11-14-7 0-10 6-11 14'/%3E%3C/g%3E%3C/svg%3E"); }
-
-        /* Header: forest-green field with plowed rows and a wheat edge */
-        .farm-header {
-            position: relative; overflow: hidden;
-            background: linear-gradient(115deg, #1e4d2b 0%, #2f6b34 55%, #3d8b37 100%);
-            box-shadow: inset 0 -3px 0 #e8d9b0;
+        /* ---------- Chat history ---------- */
+        .chat-item {
+            position: relative; display: flex; align-items: center; gap: 0.75rem;
+            padding: 0.85rem 0.75rem 0.85rem 1rem; cursor: pointer;
+            border-bottom: 1px solid var(--c-line);        /* divider between chats */
+            color: var(--c-ink); font-size: 0.875rem; line-height: 1.35;
+            transition: background-color 0.15s;
         }
-        .farm-header::after {
-            content: ""; position: absolute; right: -30px; bottom: -42px; width: 260px; height: 100px;
-            border-radius: 50% 50% 0 0; pointer-events: none;
-            background: repeating-linear-gradient(-18deg, rgba(232, 217, 176, 0.22) 0 5px, transparent 5px 15px);
+        .chat-item:last-child { border-bottom: 0; }
+        .chat-item:hover { background: var(--c-surface2); }
+        .chat-item.active { background: var(--c-tint); font-weight: 600; }
+        .chat-item.active::before {                         /* active marker */
+            content: ""; position: absolute; left: 0; top: 0.5rem; bottom: 0.5rem;
+            width: 3px; border-radius: 0 3px 3px 0; background: var(--c-brand);
         }
-        .farm-header > * { position: relative; z-index: 1; }
-
-        /* "Thinking" dots */
-        .thinking span {
-            display: inline-block; width: 8px; height: 8px; margin-right: 4px;
-            border-radius: 50%; background: #3d8b37; animation: bounce 1.2s infinite ease-in-out;
-        }
-        .thinking span:nth-child(2) { animation-delay: 0.15s; background: #a7c957; }
-        .thinking span:nth-child(3) { animation-delay: 0.3s; background: #c9a54a; }
-        @keyframes bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.5; } 40% { transform: scale(1); opacity: 1; } }
-
-        /* Message buttons appear on hover (always visible on touch screens) */
-        .message-actions { opacity: 0; transition: opacity 0.15s; }
-        .message:hover .message-actions, .message:focus-within .message-actions,
-        .message.is-last .message-actions { opacity: 1; }
-        @media (hover: none) { .message-actions { opacity: 1; } }
-
-        .chat-item .chat-actions { opacity: 0; }
-        .chat-item:hover .chat-actions, .chat-item.active .chat-actions,
-        .chat-item:focus-within .chat-actions { opacity: 1; }
+        .chat-item .chat-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+        .chat-item .chat-actions { display: flex; gap: 0.125rem; opacity: 0; transition: opacity 0.15s; }
+        .chat-item:hover .chat-actions, .chat-item.active .chat-actions, .chat-item:focus-within .chat-actions { opacity: 1; }
+        .chat-item .icon-btn { width: 1.875rem; height: 1.875rem; border-radius: 0.5rem; }
         @media (hover: none) { .chat-item .chat-actions { opacity: 1; } }
 
-        /* Editing a question */
-        .edit-box { animation: pop-in 0.15s ease-out; }
+        /* ---------- Thinking dots ---------- */
+        .thinking span {
+            display: inline-block; width: 8px; height: 8px; margin-right: 4px;
+            border-radius: 50%; background: var(--c-brand); animation: bounce 1.2s infinite ease-in-out;
+        }
+        .thinking span:nth-child(2) { animation-delay: 0.15s; opacity: 0.75; }
+        .thinking span:nth-child(3) { animation-delay: 0.3s; opacity: 0.5; }
+        @keyframes bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.5; } 40% { transform: scale(1); opacity: 1; } }
 
-        /* Confirmation dialog and notices */
+        /* ---------- Message buttons ---------- */
+        .message-actions { opacity: 0; transition: opacity 0.15s; }
+        .message:hover .message-actions, .message:focus-within .message-actions, .message.is-last .message-actions { opacity: 1; }
+        @media (hover: none) { .message-actions { opacity: 1; } }
+        .message-actions .icon-btn { width: 2rem; height: 2rem; }
+
+        /* ---------- Dialog and notices ---------- */
+        .edit-box { animation: pop-in 0.15s ease-out; }
         #dialog .dialog-backdrop { opacity: 0; transition: opacity 0.15s; }
         #dialog .dialog-panel { opacity: 0; transform: scale(0.96) translateY(6px); transition: opacity 0.15s, transform 0.15s; }
         #dialog.open .dialog-backdrop { opacity: 1; }
@@ -148,10 +229,26 @@
         @media (prefers-reduced-motion: reduce) {
             .edit-box, #dialog .dialog-backdrop, #dialog .dialog-panel, #toast { animation: none; transition: none; }
         }
+
+        /* ---------- Shared component styles ---------- */
+        .card { background: var(--c-surface); border: 1px solid var(--c-line); box-shadow: var(--shadow); }
+        .chip {
+            display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.95rem;
+            border-radius: 999px; font-size: 0.875rem; color: var(--c-ink);
+            background: var(--c-surface); border: 1px solid var(--c-line); cursor: pointer;
+            transition: background-color 0.15s, border-color 0.15s;
+        }
+        .chip:hover { background: var(--c-tint); border-color: var(--c-brand); }
+        #jump-btn:not(.hidden) { display: inline-flex; }
+        input::placeholder, textarea::placeholder { color: var(--c-muted); opacity: 1; }
+        ::selection { background: var(--c-tint); color: var(--c-ink); }
+
+        /* Logo tile: the logo artwork has a light background, so it sits on a rounded frame */
+        .logo-tile { border-radius: 0.65rem; border: 1px solid var(--c-line); background: #f6f8f3; object-fit: cover; }
     </style>
 </head>
 
-<body class="bg-nudeGray h-dvh flex overflow-hidden font-poppins text-gray-800">
+<body class="bg-page h-dvh flex overflow-hidden font-poppins text-ink">
     <!-- Hide the sidebar right away if it was hidden last time (no flash) -->
     <script>
         try {
@@ -161,54 +258,76 @@
         } catch (error) { }
     </script>
 
+    <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+<symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" /></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></symbol>
+<symbol id="i-trash-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" /> <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /> <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /> <line x1="10" x2="10" y1="11" y2="17" /> <line x1="14" x2="14" y1="11" y2="17" /></symbol>
+<symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /> <path d="m15 5 4 4" /></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></symbol>
+<symbol id="i-refresh-cw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" /></symbol>
+<symbol id="i-message-square" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></symbol>
+<symbol id="i-panel-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M9 3v18" /></symbol>
+<symbol id="i-sprout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20h10" /> <path d="M10 20c5.5-2.5.8-6.4 3-10" /> <path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z" /> <path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z" /></symbol>
+<symbol id="i-wheat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 22 16 8" /> <path d="M3.47 12.53 5 11l1.53 1.53a3.5 3.5 0 0 1 0 4.94L5 19l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z" /> <path d="M7.47 8.53 9 7l1.53 1.53a3.5 3.5 0 0 1 0 4.94L9 15l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z" /> <path d="M11.47 4.53 13 3l1.53 1.53a3.5 3.5 0 0 1 0 4.94L13 11l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z" /> <path d="M20 2h2v2a4 4 0 0 1-4 4h-2V6a4 4 0 0 1 4-4Z" /> <path d="M11.47 17.47 13 19l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L5 19l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z" /> <path d="M15.47 13.47 17 15l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L9 15l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z" /> <path d="M19.47 9.47 21 11l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L13 11l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z" /></symbol>
+<symbol id="i-leaf" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" /> <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" /></symbol>
+<symbol id="i-recycle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19H4.815a1.83 1.83 0 0 1-1.57-.881 1.785 1.785 0 0 1-.004-1.784L7.196 9.5" /> <path d="M11 19h8.203a1.83 1.83 0 0 0 1.556-.89 1.784 1.784 0 0 0 0-1.775l-1.226-2.12" /> <path d="m14 16-3 3 3 3" /> <path d="M8.293 13.596 7.196 9.5 3.1 10.598" /> <path d="m9.344 5.811 1.093-1.892A1.83 1.83 0 0 1 11.985 3a1.784 1.784 0 0 1 1.546.888l3.943 6.843" /> <path d="m13.378 9.633 4.096 1.098 1.097-4.096" /></symbol>
+<symbol id="i-bird" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h.01" /> <path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20" /> <path d="m20 7 2 .5-2 .5" /> <path d="M10 18v3" /> <path d="M14 17.75V21" /> <path d="M7 18a6 6 0 0 0 3.84-10.61" /></symbol>
+<symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></symbol>
+<symbol id="i-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /> <path d="m19 12-7 7-7-7" /></symbol>
+<symbol id="i-lightbulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /> <path d="M9 18h6" /> <path d="M10 22h4" /></symbol>
+<symbol id="i-carrot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.27 21.7s9.87-3.5 12.73-6.36a4.5 4.5 0 0 0-6.36-6.37C5.77 11.84 2.27 21.7 2.27 21.7zM8.64 14l-2.05-2.04M15.34 15l-2.46-2.46" /> <path d="M22 9s-1.33-2-3.5-2C16.86 7 15 9 15 9s1.33 2 3.5 2S22 9 22 9z" /> <path d="M15 2s-2 1.33-2 3.5S15 9 15 9s2-1.84 2-3.5C17 3.33 15 2 15 2z" /></symbol>
+<symbol id="i-cherry" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" /> <path d="M12 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" /> <path d="M7 14c3.22-2.91 4.29-8.75 5-12 1.66 2.38 4.94 9 5 12" /> <path d="M22 9c-4.29 0-7.14-2.33-10-7 5.71 0 10 4.67 10 7Z" /></symbol>
+<symbol id="i-beef" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12.5" cy="8.5" r="2.5" /> <path d="M12.5 2a6.5 6.5 0 0 0-6.22 4.6c-1.1 3.13-.78 3.9-3.18 6.08A3 3 0 0 0 5 18c4 0 8.4-1.8 11.4-4.3A6.5 6.5 0 0 0 12.5 2Z" /> <path d="m18.5 6 2.19 4.5a6.48 6.48 0 0 1 .31 2 6.49 6.49 0 0 1-2.6 5.2C15.4 20.2 11 22 7 22a3 3 0 0 1-2.68-1.66L2.4 16.5" /></symbol>
+<symbol id="i-paw-print" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="4" r="2" /> <circle cx="18" cy="8" r="2" /> <circle cx="20" cy="16" r="2" /> <path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" /></symbol>
+</svg>
+
     <!-- ========== SIDEBAR ========== -->
-    <div id="sidebar-backdrop" class="fixed inset-0 bg-black/30 z-20 hidden md:hidden"></div>
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-black/40 z-20 hidden md:hidden"></div>
 
     <aside id="sidebar"
-           class="fixed md:static inset-y-0 left-0 z-30 w-72 shrink-0 bg-[#fffdf6] border-r border-[#e7dfc8]
+           class="fixed md:static inset-y-0 left-0 z-30 w-72 shrink-0 bg-surface border-r border-line
                   flex flex-col -translate-x-full md:translate-x-0 transition-transform duration-200">
 
-        <div class="p-4 flex items-center justify-between">
-            <span class="flex items-center gap-2 text-xl font-semibold text-darkGreen">
-                <img src="{{ url_for('static', filename='images/logo.png') }}" alt="" class="w-8 h-8">
+        <div class="px-4 pt-4 pb-3 flex items-center justify-between">
+            <span class="flex items-center gap-2.5 text-xl font-semibold text-ink">
+                <img src="{{ url_for('static', filename='images/logo.png') }}" alt="" class="logo-tile w-10 h-10">
                 Farmora
             </span>
-            <button id="close-sidebar" class="p-2 rounded-lg text-gray-500 hover:bg-[#f3eedf] hover:text-darkGreen"
-                    title="Hide sidebar (Ctrl + B)" aria-label="Hide sidebar">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            <button id="close-sidebar" class="icon-btn" title="Hide sidebar (Ctrl + B)" aria-label="Hide sidebar">
+                <svg class="icon"><use href="#i-panel-left"/></svg>
             </button>
         </div>
 
         <div class="px-4">
             <button id="new-chat-btn"
-                    class="w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-greenSolid text-white hover:bg-darkGreen transition-colors">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                    class="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-btn text-white font-semibold hover:bg-btnHover transition-colors">
+                <svg class="icon icon-white"><use href="#i-plus"/></svg>
                 New chat
             </button>
         </div>
 
-        <div class="px-4 pt-5 pb-2 text-xs uppercase tracking-wide text-gray-400">Chats</div>
+        <div class="px-5 pt-5 pb-2 text-sm font-semibold text-muted">Chats</div>
 
-        <nav id="chat-list" class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
+        <nav id="chat-list" class="flex-1 overflow-y-auto border-t border-line" aria-label="Chat history">
             <!-- Filled by script.js -->
         </nav>
 
         <!-- Tip card -->
-        <div class="relative mx-4 mb-3 p-4 rounded-2xl bg-[#eef4e4] border border-[#d9e7c6] overflow-hidden">
-            <svg class="absolute -right-3 -bottom-3 w-20 h-20 opacity-30" viewBox="0 0 64 64" aria-hidden="true">
-                <path d="M32 60V30" stroke="#3d8b37" stroke-width="3" stroke-linecap="round"/>
-                <path d="M32 36C20 34 12 24 12 12c12 2 20 10 20 24ZM32 30c4-10 12-16 22-16 0 10-8 18-22 16Z" fill="#3d8b37"/>
-            </svg>
-            <p class="text-sm font-semibold text-darkGreen">🌱 Tip</p>
-            <p class="mt-1 text-xs leading-relaxed text-gray-600">
-                Ask about one crop or animal at a time for clearer answers. You can type in English or Tagalog.
+        <div class="mx-4 my-3 p-3.5 rounded-xl bg-tint border border-line">
+            <p class="flex items-center gap-2 text-sm font-semibold text-ink">
+                <svg class="icon icon-sm"><use href="#i-lightbulb"/></svg> Tip
+            </p>
+            <p class="mt-1 text-xs leading-relaxed text-muted">
+                Ask about one crop or animal at a time for clearer answers. You can type in English.
             </p>
         </div>
 
-        <div class="p-4 border-t border-[#e7dfc8]">
+        <div class="p-4 border-t border-line">
             <button id="clear-all-btn"
-                    class="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+                    class="group w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm text-muted hover:text-danger hover:bg-surface2 transition-colors">
+                <svg class="icon icon-sm"><use href="#i-trash-2"/></svg>
                 Delete all chats
             </button>
         </div>
@@ -217,29 +336,27 @@
     <!-- ========== MAIN AREA ========== -->
     <main class="relative isolate flex-1 min-w-0 flex flex-col">
 
-        <!-- Soft hills behind the input box -->
-        <svg class="pointer-events-none absolute bottom-0 inset-x-0 w-full h-32 -z-10" viewBox="0 0 1200 130" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M0 70 Q200 30 420 60 T840 50 T1200 56 V130 H0Z" fill="#e3ebd3" opacity="0.7"/>
-            <path d="M0 96 Q260 62 560 88 T1200 80 V130 H0Z" fill="#d3e2bd" opacity="0.7"/>
-        </svg>
-
-        <header class="shrink-0 mx-4 mt-4 mb-2 px-4 py-3 rounded-2xl farm-header flex items-center gap-3 shadow-md shadow-green-900/10">
-            <button id="open-sidebar" class="p-2 rounded-lg text-white hover:bg-white/10"
-                    title="Show sidebar (Ctrl + B)" aria-label="Show sidebar">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        <header class="shrink-0 mx-3 sm:mx-4 mt-3 sm:mt-4 mb-2 px-3 sm:px-4 py-2.5 rounded-2xl card flex items-center gap-3">
+            <button id="open-sidebar" class="icon-btn" title="Show sidebar (Ctrl + B)" aria-label="Show sidebar">
+                <svg class="icon"><use href="#i-panel-left"/></svg>
             </button>
-            <img src="{{ url_for('static', filename='images/logo.png') }}" alt=""
-                 class="w-9 h-9 rounded-full bg-white p-0.5">
+            <img src="{{ url_for('static', filename='images/logo.png') }}" alt="Farmora logo" class="logo-tile w-10 h-10">
             <div class="leading-tight">
-                <h1 class="text-white text-lg font-semibold">Farmora</h1>
-                <p class="text-[0.7rem] tracking-wide text-wheat">Your farming guide</p>
+                <h1 class="text-ink text-lg font-semibold">Farmora</h1>
+                <p class="text-xs text-muted">Your farming guide</p>
             </div>
-            <div class="ml-auto min-w-0 max-w-[60%] flex items-center gap-2">
-                <span id="chat-title" class="truncate text-sm text-white/90 bg-darkGreen/80 border border-white/10 px-3 py-1 rounded-full hidden"></span>
+            <div class="ml-auto min-w-0 flex items-center gap-1.5">
+                <span id="chat-title" class="truncate max-w-[40vw] sm:max-w-xs text-sm text-ink bg-tint border border-line px-3 py-1 rounded-full hidden"></span>
                 <!-- Delete the open conversation -->
                 <button id="delete-chat-btn" title="Delete this conversation" aria-label="Delete this conversation"
-                        class="hidden shrink-0 p-2 rounded-full text-white/80 hover:bg-white/10 hover:text-red-300 transition-colors">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+                        class="hidden shrink-0 icon-btn danger">
+                    <svg class="icon"><use href="#i-trash-2"/></svg>
+                </button>
+                <!-- Light / Dark mode -->
+                <button id="theme-toggle" class="shrink-0 icon-btn" type="button"
+                        title="Switch theme" aria-label="Switch between light and dark mode">
+                    <svg class="icon theme-moon"><use href="#i-moon"/></svg>
+                    <svg class="icon theme-sun"><use href="#i-sun"/></svg>
                 </button>
             </div>
         </header>
@@ -251,69 +368,29 @@
             <!-- Welcome screen with starter questions -->
             <div id="empty-state" class="max-w-3xl mx-auto min-h-full flex flex-col items-center justify-center text-center px-4 sm:px-6 py-6">
 
-                <!-- Farm landscape: sky, sun, clouds, hills, rice terraces, barn and trees -->
-                <div class="relative shrink-0 w-full max-w-2xl h-40 sm:h-52 rounded-3xl overflow-hidden shadow-md border-2 border-wheat">
-                    <svg viewBox="0 0 800 220" preserveAspectRatio="xMidYMid slice" class="absolute inset-0 w-full h-full" aria-hidden="true">
-                        <defs>
-                            <linearGradient id="farm-sky" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0" stop-color="#cfe8e0"/>
-                                <stop offset="1" stop-color="#f7f1dc"/>
-                            </linearGradient>
-                        </defs>
-                        <rect width="800" height="220" fill="url(#farm-sky)"/>
-                        <circle cx="660" cy="58" r="46" fill="#f2c94c" opacity="0.25"/>
-                        <circle cx="660" cy="58" r="26" fill="#f2c94c"/>
-                        <g fill="#ffffff" opacity="0.85">
-                            <ellipse cx="170" cy="48" rx="38" ry="11"/><ellipse cx="200" cy="40" rx="26" ry="11"/>
-                            <ellipse cx="470" cy="34" rx="30" ry="9"/><ellipse cx="495" cy="28" rx="20" ry="9"/>
-                        </g>
-                        <path d="M0 130 Q120 88 250 112 T520 104 T800 96 V220 H0Z" fill="#b9d98a"/>
-                        <path d="M0 152 Q160 116 330 140 T640 128 T800 134 V220 H0Z" fill="#8cc063"/>
-                        <!-- barn -->
-                        <g transform="translate(590 104)">
-                            <rect x="0" y="16" width="46" height="32" fill="#b5452f"/>
-                            <path d="M-4 18 L23 0 L50 18Z" fill="#7a2e20"/>
-                            <rect x="16" y="28" width="14" height="20" fill="#f7f1dc"/>
-                            <path d="M16 28 L30 48 M30 28 L16 48" stroke="#b5452f" stroke-width="2"/>
-                        </g>
-                        <!-- trees -->
-                        <g>
-                            <rect x="545" y="112" width="4" height="16" fill="#8a5a36"/><circle cx="547" cy="108" r="12" fill="#2f6b34"/>
-                            <rect x="660" y="116" width="4" height="14" fill="#8a5a36"/><circle cx="662" cy="112" r="10" fill="#3d8b37"/>
-                            <rect x="318" y="118" width="4" height="16" fill="#8a5a36"/><circle cx="320" cy="113" r="12" fill="#2f6b34"/>
-                        </g>
-                        <!-- front field with rows -->
-                        <path d="M0 176 Q200 146 420 168 T800 160 V220 H0Z" fill="#3d8b37"/>
-                        <g fill="none" stroke="#2f6b34" stroke-width="3" stroke-linecap="round" opacity="0.8">
-                            <path d="M20 196 Q220 168 430 186 T790 178"/>
-                            <path d="M0 212 Q220 184 430 202 T800 196"/>
-                        </g>
-                        <!-- fence -->
-                        <g stroke="#8a5a36" stroke-width="3" stroke-linecap="round">
-                            <path d="M700 150v18M720 148v18M740 147v18M760 147v18"/>
-                            <path d="M694 156h72M694 163h72" stroke-width="2"/>
-                        </g>
-                    </svg>
-                    <img src="{{ url_for('static', filename='images/logo.png') }}" alt=""
-                         class="absolute left-6 sm:left-10 bottom-1 w-24 h-24 sm:w-32 sm:h-32 drop-shadow-lg">
-                </div>
+                <figure class="shrink-0 w-full max-w-md m-0">
+                    <img src="{{ url_for('static', filename='images/welcome.jpg') }}"
+                         alt="Hands holding a tablet over a crop field, with digital farm data shown on a transparent display"
+                         width="500" height="300"
+                         class="block w-full h-auto aspect-[5/3] object-cover object-center rounded-2xl border border-line shadow-md">
+                </figure>
 
-                <h2 class="mt-6 text-3xl sm:text-4xl font-semibold text-darkGreen">Welcome to Farmora!</h2>
-                <p class="text-gray-500 mt-2 max-w-md">
+                <h2 class="mt-6 text-3xl sm:text-4xl font-semibold text-ink leading-tight">Welcome to Farmora</h2>
+                <p class="text-muted mt-2 max-w-md leading-relaxed">
                     Your farming guide, built on Department of Agriculture and ATI
-                    extension materials. Ask in English or Tagalog.
+                    extension materials. Ask in English.
                 </p>
 
                 <!-- Topic chips: each one asks a starter question -->
                 <div id="topic-chips" class="mt-6 flex flex-wrap justify-center gap-2 max-w-xl">
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fbf3d9] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I prepare the land for hybrid rice?">🌾 Rice</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fdf1c7] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="What is site-specific nutrient management for corn?">🌽 Corn</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fde6dc] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I grow tomatoes?">🍅 Vegetables</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fde2e6] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I grow strawberry runners?">🍓 Strawberry</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#e6efd6] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I make compost at home?">♻️ Composting</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fbe4e0] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I raise organic hogs?">🐖 Hogs</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#fcefd6] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I raise organic chickens?">🐔 Poultry</button>
-                    <button class="px-3.5 py-1.5 rounded-full bg-[#ece6da] border border-black/5 text-sm text-gray-700 shadow-sm hover:-translate-y-0.5 hover:shadow-md hover:text-darkGreen transition-all" data-question="How do I raise organic goats and sheep?">🐐 Goats &amp; Sheep</button>
+                    <button class="chip" data-question="How do I prepare the land for hybrid rice?"><svg class="icon icon-sm"><use href="#i-wheat"/></svg>Rice</button>
+                    <button class="chip" data-question="What is site-specific nutrient management for corn?"><svg class="icon icon-sm"><use href="#i-sprout"/></svg>Corn</button>
+                    <button class="chip" data-question="How do I grow tomatoes?"><svg class="icon icon-sm"><use href="#i-carrot"/></svg>Vegetables</button>
+                    <button class="chip" data-question="How do I grow strawberry runners?"><svg class="icon icon-sm"><use href="#i-cherry"/></svg>Strawberry</button>
+                    <button class="chip" data-question="How do I make compost at home?"><svg class="icon icon-sm"><use href="#i-recycle"/></svg>Composting</button>
+                    <button class="chip" data-question="How do I raise organic hogs?"><svg class="icon icon-sm"><use href="#i-beef"/></svg>Hogs</button>
+                    <button class="chip" data-question="How do I raise organic chickens?"><svg class="icon icon-sm"><use href="#i-bird"/></svg>Poultry</button>
+                    <button class="chip" data-question="How do I raise organic goats and sheep?"><svg class="icon icon-sm"><use href="#i-paw-print"/></svg>Goats &amp; Sheep</button>
                 </div>
                 <div id="starter-suggestions" class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-xl"></div>
             </div>
@@ -324,55 +401,55 @@
 
         <!-- Shown when the user scrolls up while reading -->
         <button id="jump-btn" type="button" aria-label="Jump to latest message"
-                class="hidden absolute left-1/2 -translate-x-1/2 bottom-36 z-10 px-4 py-1.5 rounded-full
-                       bg-[#fffdf6] border border-[#e7dfc8] shadow-md text-sm text-darkGreen hover:bg-[#eef4e4]">
-            ↓ Jump to latest
+                class="hidden absolute left-1/2 -translate-x-1/2 bottom-36 z-10 px-4 py-1.5 rounded-full items-center gap-1.5
+                       card text-sm text-ink hover:bg-surface2">
+            <svg class="icon icon-sm"><use href="#i-arrow-down"/></svg> Jump to latest
         </button>
 
         <!-- Input -->
         <div class="shrink-0 w-full max-w-3xl mx-auto">
             <form id="chat-form">
-                <div class="relative p-[2px] rounded-[1.5rem] bg-[#e7dfc8] focus-within:bg-greenSolid transition-colors shadow-lg shadow-green-900/5 m-4 mt-2">
-                    <textarea id="user-input" rows="1" placeholder="Ask a farming question in English or Tagalog"
+                <div class="relative p-[2px] rounded-[1.5rem] bg-line focus-within:bg-btn transition-colors shadow-lg shadow-green-900/5 m-4 mt-2">
+                    <textarea id="user-input" rows="1" placeholder="Ask a farming question in English"
                               class="block w-full min-h-[4.5rem] max-h-[10rem] rounded-[calc(1.5rem-2px)] pl-6 pr-20 py-6
-                                     outline-none border-none bg-[#fffdf6] resize-none overflow-y-auto"></textarea>
+                                     outline-none border-none bg-surface text-ink resize-none overflow-y-auto"></textarea>
 
                     <!-- Send button (turns into a Stop button while Farmora answers) -->
-                    <button type="submit" id="send-btn" title="Send"
+                    <button type="submit" id="send-btn" title="Send" aria-label="Send"
                             class="absolute bottom-4 right-4 w-11 h-11 flex items-center justify-center rounded-full
-                                   bg-greenSolid text-white hover:bg-darkGreen transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
-                        <svg id="send-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-                        <svg id="stop-icon" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+                                   bg-btn text-white hover:bg-btnHover transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                        <svg id="send-icon" class="icon icon-lg icon-white"><use href="#i-arrow-up"/></svg>
+                        <svg id="stop-icon" class="hidden icon icon-white" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
                     </button>
                 </div>
             </form>
-            <p class="text-center text-xs text-gray-500 -mt-2 mb-3 px-4">
-                <span class="hidden sm:inline">Enter to send · Shift + Enter for a new line · </span>🌱 Farmora can make mistakes. Check important advice with an expert or your local agriculture office.
+            <p class="text-center text-xs text-muted -mt-2 mb-3 px-4 leading-relaxed">
+                <span class="hidden sm:inline">Enter to send · Shift + Enter for a new line · </span>Farmora can make mistakes. Check important advice with an expert or your local agriculture office.
             </p>
         </div>
     </main>
 
     <!-- ========== DIALOG (confirm delete, rename) ========== -->
     <div id="dialog" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
-        <div class="dialog-backdrop absolute inset-0 bg-black/40" data-dialog="cancel"></div>
-        <div class="dialog-panel relative w-full max-w-sm bg-white rounded-[1.5rem] shadow-xl p-6"
+        <div class="dialog-backdrop absolute inset-0 bg-black/50" data-dialog="cancel"></div>
+        <div class="dialog-panel relative w-full max-w-sm card rounded-[1.5rem] p-6"
              role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message">
-            <h3 id="dialog-title" class="text-lg font-semibold text-darkGreen"></h3>
-            <p id="dialog-message" class="mt-2 text-sm text-gray-600 leading-relaxed"></p>
+            <h3 id="dialog-title" class="text-lg font-semibold text-ink"></h3>
+            <p id="dialog-message" class="mt-2 text-sm text-muted leading-relaxed"></p>
             <input id="dialog-input" type="text" maxlength="100"
-                   class="hidden mt-4 w-full px-4 py-2.5 rounded-xl bg-nudeGray border border-gray-200 outline-none focus:border-greenSolid transition-colors">
+                   class="hidden mt-4 w-full px-4 py-2.5 rounded-xl bg-page text-ink border border-line outline-none focus:border-btn transition-colors">
             <div class="mt-6 flex justify-end gap-2">
                 <button id="dialog-cancel" data-dialog="cancel"
-                        class="px-4 py-2 rounded-xl text-sm text-gray-600 hover:bg-gray-100 transition-colors">Cancel</button>
+                        class="px-4 py-2 rounded-xl text-sm text-ink hover:bg-surface2 transition-colors">Cancel</button>
                 <button id="dialog-confirm"
-                        class="px-4 py-2 rounded-xl text-sm text-white bg-greenSolid hover:bg-darkGreen transition-colors">OK</button>
+                        class="px-4 py-2 rounded-xl text-sm text-white bg-btn hover:bg-btnHover transition-colors">OK</button>
             </div>
         </div>
     </div>
 
     <!-- Short notices, e.g. when something could not be saved -->
     <div id="toast" role="status" aria-live="polite"
-         class="hidden-toast fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] px-4 py-2.5 rounded-xl bg-darkGreen text-white text-sm shadow-lg"></div>
+         class="hidden-toast fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] px-4 py-2.5 rounded-xl bg-bubble text-white text-sm shadow-lg"></div>
 
     <script src="{{ url_for('static', filename='vendor/marked.min.js') }}"></script>
     <script src="{{ url_for('static', filename='vendor/purify.min.js') }}"></script>

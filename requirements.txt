@@ -4,6 +4,6 @@ langchain-text-splitters
 langchain-core
 langchain-huggingface
 langchain-chroma
-langchain-ollama
 sentence-transformers
 pypdf
+langchain-ollama

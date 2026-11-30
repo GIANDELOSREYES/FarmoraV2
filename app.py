@@ -13,6 +13,7 @@ import database as db
 from retrieve import (
     SOURCES_MARKER,
     generate_response_stream,
+    get_redirect_questions,
     get_starter_questions,
     is_refusal,
     suggest_follow_ups,
@@ -21,18 +22,14 @@ from retrieve import (
 
 app = Flask(__name__)
 
-HISTORY_LIMIT = 10   # how many earlier messages the model sees
+HISTORY_LIMIT = 10   # earlier messages used to understand follow-up questions
 TITLE_LENGTH = 40    # longest automatic chat title
 
 ERROR_MESSAGE = "Sorry, something went wrong. Please try again."
-OLLAMA_MESSAGE = (
-    "Sorry, Farmora can't reach its language model right now. "
-    "Please make sure Ollama is running, then try again."
-)
 
 db.init_db()
 
-# Load the model in the background so the first question doesn't wait for it
+# Load the models in the background so the first question doesn't wait for them
 threading.Thread(target=warm_up, daemon=True).start()
 
 
@@ -75,11 +72,6 @@ def remove_empty_bullet(answer):
 
 
 def error_text(problem):
-    # A friendlier message when Ollama isn't running
-    text = (type(problem).__name__ + " " + str(problem)).lower()
-
-    if "connect" in text or "refused" in text or "ollama" in text:
-        return OLLAMA_MESSAGE
     return ERROR_MESSAGE
 
 
@@ -300,11 +292,15 @@ def follow_up_suggestions(chat_id):
     question = messages[-2]["content"]
     answer = messages[-1]["content"]
 
-    # No suggestions after a stopped answer, a refusal, an error or
-    # small talk (answers without sources)
-    if messages[-1]["stopped"] == 1 or is_refusal(answer):
+    # No suggestions after a stopped answer, an error or small talk
+    # (answers without sources)
+    if messages[-1]["stopped"] == 1:
         return jsonify({"suggestions": []})
-    if answer.endswith(ERROR_MESSAGE) or answer.endswith(OLLAMA_MESSAGE):
+
+    # After a refusal, suggest questions the documents do answer
+    if is_refusal(answer):
+        return jsonify({"suggestions": get_redirect_questions()})
+    if answer.endswith(ERROR_MESSAGE):
         return jsonify({"suggestions": []})
     if len(messages[-1]["sources"]) == 0:
         return jsonify({"suggestions": []})

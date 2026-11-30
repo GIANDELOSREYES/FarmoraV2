@@ -46,9 +46,15 @@ const jumpBtn = document.getElementById("jump-btn");
 // after the answer, followed by the list of documents used.
 const SOURCES_MARKER = "[[FARMORA_SOURCES]]";
 
-// Show the documents each answer came from under the answer (just
-// above the suggested follow-up questions), so every answer can be
-// traced back to the document it was taken from.
+// Must match NO_INFO_START in retrieve.py. Answers containing it are
+// shown as a refusal card ("I'm sorry" is from older versions).
+const NO_INFO_START = "I couldn't find that in my farming guides";
+
+function isRefusal(text) {
+    return text.includes(NO_INFO_START) || text.trim().startsWith("I'm sorry");
+}
+
+// Show one source list after the complete answer.
 const SHOW_SOURCES = true;
 
 let chats = [];              // all chats shown in the sidebar
@@ -58,18 +64,19 @@ let isAnswering = false;     // true while Farmora is writing an answer
 let stopController = null;   // used to stop an answer
 let editingIndex = null;     // the question being edited (null if none)
 
-// Small icons (SVG) used on the buttons
-const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
-const CHECK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5"/></svg>';
-const EDIT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-const TRASH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
-const REGENERATE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>';
-const CHAT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+// Lucide icons from the sprite in index.html. The green colour is set by the .icon class.
+const icon = (name, extra = "icon-sm") => `<svg class="icon ${extra}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const COPY_ICON = icon("copy");
+const CHECK_ICON = icon("check");
+const EDIT_ICON = icon("pencil");
+const TRASH_ICON = icon("trash-2");
+const REGENERATE_ICON = icon("refresh-cw");
+const CHAT_ICON = icon("message-square");
 
-const BUTTON_STYLE = "p-1.5 rounded-lg text-gray-400 hover:text-darkGreen hover:bg-white";
+const BUTTON_STYLE = "icon-btn";
 
 // Farmora's picture next to its answers
-const AVATAR = '<img src="/static/images/logo.png" alt="Farmora" class="w-8 h-8 shrink-0 rounded-full bg-[#fffdf6] border border-wheat p-0.5 mt-1">';
+const AVATAR = '<img src="/static/images/logo.png" alt="Farmora" class="logo-tile w-9 h-9 shrink-0 mt-1">';
 
 
 // =================================================================
@@ -199,10 +206,10 @@ function showDialog({ title, message, confirmText = "OK", danger = false, inputV
         dialogConfirm.textContent = confirmText;
 
         // Red button for deleting, green for everything else
-        dialogConfirm.classList.toggle("bg-red-600", danger);
-        dialogConfirm.classList.toggle("hover:bg-red-700", danger);
-        dialogConfirm.classList.toggle("bg-greenSolid", !danger);
-        dialogConfirm.classList.toggle("hover:bg-darkGreen", !danger);
+        dialogConfirm.classList.toggle("bg-danger", danger);
+        dialogConfirm.classList.toggle("hover:opacity-90", danger);
+        dialogConfirm.classList.toggle("bg-btn", !danger);
+        dialogConfirm.classList.toggle("hover:bg-btnHover", !danger);
 
         const hasInput = inputValue !== null;
         dialogInput.classList.toggle("hidden", !hasInput);
@@ -295,27 +302,26 @@ async function loadChats() {
 
 function showChatList() {
     if (chats.length === 0) {
-        chatList.innerHTML = '<p class="px-3 py-2 text-sm text-gray-400">No chats yet.</p>';
+        chatList.innerHTML = '<p class="px-4 py-3 text-sm text-muted">No chats yet.</p>';
         return;
     }
 
     let html = "";
 
     for (const chat of chats) {
-        let style = "hover:bg-[#f3eedf] text-gray-700";
-        if (chat.id === currentChatId) {
-            style = "active bg-[#eef4e4] text-darkGreen";
-        }
+        const active = chat.id === currentChatId ? " active" : "";
 
+        // The whole row opens the chat; the rename and delete buttons are separate targets
         html += `
-            <div class="chat-item flex items-center gap-2 px-3 py-2 rounded-xl cursor-pointer text-sm outline-none focus-visible:ring-2 focus-visible:ring-greenSolid ${style}"
+            <div class="chat-item${active}"
                  tabindex="0" role="button" aria-label="Open chat: ${escapeHtml(chat.title)}"
+                 ${active ? 'aria-current="true"' : ""}
                  data-action="open" data-id="${chat.id}">
-                <span class="text-gray-400">${CHAT_ICON}</span>
-                <span class="flex-1 truncate" title="${escapeHtml(chat.title)}">${escapeHtml(chat.title)}</span>
-                <span class="chat-actions flex gap-1">
-                    <button class="${BUTTON_STYLE}" data-action="rename" data-id="${chat.id}" title="Rename chat">${EDIT_ICON}</button>
-                    <button class="${BUTTON_STYLE} hover:text-red-600" data-action="delete" data-id="${chat.id}" title="Delete chat">${TRASH_ICON}</button>
+                ${icon("message-square", "icon-sm")}
+                <span class="chat-title" title="${escapeHtml(chat.title)}">${escapeHtml(chat.title)}</span>
+                <span class="chat-actions">
+                    <button class="${BUTTON_STYLE}" data-action="rename" data-id="${chat.id}" title="Rename chat" aria-label="Rename chat">${EDIT_ICON}</button>
+                    <button class="${BUTTON_STYLE} danger" data-action="delete" data-id="${chat.id}" title="Delete chat" aria-label="Delete chat">${TRASH_ICON}</button>
                 </span>
             </div>`;
     }
@@ -578,7 +584,7 @@ function messageHtml(message, index, isLast) {
 
         return `
             <div class="message flex flex-col items-end mt-6 transition-opacity ${faded}">
-                <div class="bg-darkGreen text-white px-5 py-3 rounded-2xl rounded-br-md max-w-[85%] whitespace-pre-wrap break-words shadow-sm">${escapeHtml(message.content)}</div>
+                <div class="bg-bubble text-white px-5 py-3 rounded-2xl rounded-br-md max-w-[85%] whitespace-pre-wrap break-words shadow-sm leading-relaxed">${escapeHtml(message.content)}</div>
                 <div class="message-actions flex gap-1 mt-1">
                     ${editButton}
                     <button class="${BUTTON_STYLE}" data-action="copy" data-index="${index}" title="Copy" aria-label="Copy">${COPY_ICON}</button>
@@ -589,19 +595,19 @@ function messageHtml(message, index, isLast) {
     // Farmora's answer
     let sourcesHtml = "";
     if (SHOW_SOURCES && message.sources && message.sources.length > 0) {
-        let chips = "";
-        for (const source of message.sources) {
-            chips += `<span class="px-2 py-0.5 rounded-full bg-[#eef4e4] text-darkGreen border border-greenSolid/20">${escapeHtml(source)}</span>`;
-        }
+        const sourceItems = message.sources
+            .map((source) => `<li class="break-words">${escapeHtml(source)}</li>`)
+            .join("");
         sourcesHtml = `
-            <div class="flex flex-wrap items-center gap-1.5 mt-3 px-2 text-xs">
-                <span class="text-gray-400">Sources:</span>${chips}
+            <div class="mt-4 pt-3 border-t border-line px-1 text-sm w-full">
+                <p class="font-semibold text-ink mb-1.5">Sources</p>
+                <ol class="list-decimal pl-5 space-y-1 text-muted">${sourceItems}</ol>
             </div>`;
     }
 
     let stoppedNote = "";
     if (message.stopped) {
-        stoppedNote = '<p class="text-xs text-gray-400 italic mt-1 px-2">Answer stopped.</p>';
+        stoppedNote = '<p class="text-xs text-muted italic mt-1 px-2">Answer stopped.</p>';
     }
 
     let regenerateButton = "";
@@ -613,7 +619,7 @@ function messageHtml(message, index, isLast) {
         <div class="message flex gap-3 mt-4 transition-opacity ${isLast ? "is-last" : ""} ${faded}">
             ${AVATAR}
             <div class="flex flex-col items-start min-w-0 flex-1">
-                <div class="markdown-content w-full px-5 py-4 rounded-2xl rounded-tl-md bg-[#fffdf6] border border-[#e7dfc8] shadow-sm break-words leading-relaxed ${message.content.trim().startsWith("I'm sorry") ? "refusal-card" : ""}">${markdownToHtml(message.content)}</div>
+                <div class="markdown-content w-full px-5 py-4 rounded-2xl rounded-tl-md bg-surface border border-line shadow-sm break-words leading-relaxed ${isRefusal(message.content) ? "refusal-card" : ""}">${markdownToHtml(message.content)}</div>
                 ${sourcesHtml}
                 ${stoppedNote}
                 <div class="message-actions flex gap-1 mt-1">
@@ -633,15 +639,15 @@ function editBoxHtml(message, index) {
 
     return `
         <div class="message edit-box flex flex-col items-end mt-6">
-            <div class="w-full max-w-[85%] bg-[#fffdf6] rounded-2xl shadow-sm ring-2 ring-greenSolid/50 p-3">
+            <div class="w-full max-w-[85%] bg-surface rounded-2xl shadow-sm ring-2 ring-btn p-3">
                 <textarea id="edit-input" rows="1" aria-label="Edit your question"
-                          class="block w-full max-h-60 resize-none overflow-y-auto outline-none bg-transparent px-2 py-1">${escapeHtml(message.content)}</textarea>
-                <p class="text-xs text-gray-400 px-2 mt-2">${note}</p>
+                          class="block w-full max-h-60 resize-none overflow-y-auto outline-none bg-transparent text-ink px-2 py-1">${escapeHtml(message.content)}</textarea>
+                <p class="text-xs text-muted px-2 mt-2">${note}</p>
                 <div class="flex items-center justify-end gap-2 mt-2">
                     <button data-action="cancel-edit"
-                            class="px-4 py-1.5 rounded-xl text-sm text-gray-600 hover:bg-gray-100 transition-colors">Cancel</button>
+                            class="px-4 py-1.5 rounded-xl text-sm text-ink hover:bg-surface2 transition-colors">Cancel</button>
                     <button data-action="save-edit"
-                            class="px-4 py-1.5 rounded-xl text-sm text-white bg-greenSolid hover:bg-darkGreen transition-colors disabled:opacity-40 disabled:cursor-not-allowed">Save</button>
+                            class="px-4 py-1.5 rounded-xl text-sm text-white bg-btn hover:bg-btnHover transition-colors disabled:opacity-40 disabled:cursor-not-allowed">Save</button>
                 </div>
             </div>
         </div>`;
@@ -723,10 +729,10 @@ async function streamAnswer(url, data) {
     messagesBox.insertAdjacentHTML("beforeend", `
         <div class="message flex gap-3 mt-4">
             ${AVATAR}
-            <div id="live-answer" class="markdown-content min-w-0 flex-1 px-5 py-4 rounded-2xl rounded-tl-md bg-[#fffdf6] border border-[#e7dfc8] shadow-sm break-words leading-relaxed">
+            <div id="live-answer" class="markdown-content min-w-0 flex-1 px-5 py-4 rounded-2xl rounded-tl-md bg-surface border border-line shadow-sm break-words leading-relaxed">
                 <div class="flex items-center gap-3 py-2">
                     <div class="thinking"><span></span><span></span><span></span></div>
-                    <span id="wait-status" class="text-sm text-gray-400" aria-live="polite"></span>
+                    <span id="wait-status" class="text-sm text-muted" aria-live="polite"></span>
                 </div>
             </div>
         </div>`);
@@ -774,9 +780,13 @@ async function streamAnswer(url, data) {
 
             answer += decoder.decode(value, { stream: true });
 
-            // The list of sources comes after the marker; it is shown
-            // when the chat is reloaded below
-            const visibleAnswer = answer.split(SOURCES_MARKER)[0];
+            // Keep the marker and its JSON payload out of the visible answer.
+            // Sources are saved separately by app.py and rendered below the
+            // complete answer when the chat is reloaded.
+            const markerIndex = answer.indexOf(SOURCES_MARKER);
+            const visibleAnswer = markerIndex === -1
+                ? answer
+                : answer.slice(0, markerIndex);
 
             answerBox.innerHTML = markdownToHtml(visibleAnswer);
             addCursor(answerBox);
@@ -933,15 +943,15 @@ async function loadStarterQuestions() {
     let html = "";
 
     for (const question of data.suggestions) {
-        html += `<button class="text-left px-4 py-3 rounded-2xl bg-[#fffdf6] border border-[#e7dfc8] text-sm text-gray-700 shadow-sm hover:shadow-md hover:-translate-y-0.5 hover:border-greenSolid hover:text-darkGreen transition-all flex items-start gap-3"
-                         data-question="${escapeHtml(question)}"><span class="shrink-0 w-7 h-7 rounded-full bg-[#eef4e4] flex items-center justify-center">🌿</span><span class="pt-1">${escapeHtml(question)}</span></button>`;
+        html += `<button class="text-left px-4 py-3 rounded-2xl card text-sm text-ink hover:bg-tint hover:border-brand transition-colors flex items-start gap-3"
+                         data-question="${escapeHtml(question)}"><span class="shrink-0 w-7 h-7 rounded-full bg-tint flex items-center justify-center">${icon("leaf")}</span><span class="pt-1">${escapeHtml(question)}</span></button>`;
     }
 
     starterBox.innerHTML = html;
 }
 
 async function loadFollowUps(chatId) {
-    followUpBox.innerHTML = '<span class="text-xs text-gray-400 py-1.5">Finding follow-up questions...</span>';
+    followUpBox.innerHTML = '<span class="text-xs text-muted py-1.5">Finding follow-up questions...</span>';
 
     let data = { suggestions: [] };
     try {
@@ -959,10 +969,10 @@ async function loadFollowUps(chatId) {
         return;
     }
 
-    let html = '<span class="text-xs text-gray-400 py-1.5">Try asking:</span>';
+    let html = '<span class="text-xs text-muted py-1.5">Try asking:</span>';
 
     for (const question of data.suggestions) {
-        html += `<button class="px-3 py-1.5 rounded-full bg-[#fffdf6] border border-greenSolid/40 text-sm text-darkGreen hover:bg-[#eef4e4]"
+        html += `<button class="px-3 py-1.5 rounded-full bg-surface border border-brand text-sm text-ink hover:bg-tint"
                          data-question="${escapeHtml(question)}">${escapeHtml(question)}</button>`;
     }
 
@@ -1101,6 +1111,20 @@ chatContainer.addEventListener("scroll", updateJumpButton);
 
 jumpBtn.addEventListener("click", () => {
     chatContainer.scrollTo({ top: chatContainer.scrollHeight, behavior: "smooth" });
+});
+
+// Light / Dark mode: the choice is saved and also applied before the page draws
+// (see the small script in index.html's <head>)
+function setTheme(mode) {
+    const dark = mode === "dark";
+    document.documentElement.classList.toggle("dark", dark);
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", dark ? "#0e1511" : "#2f7d32");
+    try { localStorage.setItem("farmora-theme", mode); } catch (error) { }
+}
+document.getElementById("theme-toggle").addEventListener("click", () => {
+    setTheme(document.documentElement.classList.contains("dark") ? "light" : "dark");
 });
 
 // Start-up: load the chats and reopen the last one

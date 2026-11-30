@@ -12,6 +12,7 @@ vector_db/
 farmora.db
 farmora.db-journal
 unverified_numbers.log
+dropped_sentences.log
 *.log
 
 # Secrets (if you ever add API keys or settings)

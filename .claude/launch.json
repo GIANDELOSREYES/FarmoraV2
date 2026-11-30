@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "farmora",
+      "url": "http://127.0.0.1:5050"
+    },
+    {
+      "name": "farmora-test",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-c", "import app; app.app.run(port=5051, threaded=True)"],
+      "port": 5051
+    }
+  ]
+}

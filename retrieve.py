@@ -1,12 +1,24 @@
 # retrieve.py
-# Farmora's RAG engine: it finds the right sections of the farming
-# documents and asks the farming-guide model to answer from them.
+# Farmora's RAG engine. Answers come only from the farming documents.
 #
 # Steps for every question:
-#   1. Rewrite a follow-up question so it makes sense on its own.
-#   2. Search the knowledge base and keep only relevant sections.
-#   3. Ask the model to answer using only those sections.
-#   4. Send the names of the documents used (shown as "Sources").
+#   1. Rewrite a follow-up question so it makes sense on its own
+#      ("what about the second step?"). Only the search uses this.
+#   2. Add the documents' words for crops and animals named in Filipino
+#      or in other words ("kamatis" -> "tomato", "pigery" -> "hog").
+#   3. Search the small passages, score each section by its best
+#      passage, and keep only sections close to the best match and
+#      about the crop or animal the user named.
+#   4. The AI writes a clear answer from those sections only.
+#   5. Every sentence it writes is checked against the sections
+#      (grounding.py). Sentences the sections don't support are never
+#      shown. The documents that support the shown sentences are the
+#      answer's sources.
+#
+# If the AI (Ollama) isn't running, Farmora shows the sections
+# themselves instead.
+#
+# Run "python retrieve.py" to try it in the terminal.
 
 import json
 import random
@@ -15,7 +27,9 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 
+from grounding import GroundingChecker, StreamingChecker, farming_words, is_filipino
 from ingest import (
+    DOCUMENT_FILE,
     PASSAGES_COLLECTION,
     SECTIONS_COLLECTION,
     load_embedding_model,
@@ -27,30 +41,72 @@ from ingest import (
 # Settings
 # ---------------------------------------------------------------
 
-MODEL_NAME = "farming-guide"   # the model built from the Modelfile
-
-# Retrieval. Scores go from 0 (unrelated) to 1 (same meaning).
-# They were checked against the documents: questions the documents
-# answer score about 0.50-0.85, unrelated questions below 0.47.
-PASSAGES_TO_SEARCH = 24        # passages compared with each question
+# Scores go from 0 (unrelated) to 1 (same meaning). Questions the
+# documents answer score about 0.50-0.85, unrelated questions below 0.47.
+PASSAGES_TO_SEARCH = 40        # passages compared with each question
 MIN_RELEVANCE = 0.48           # below this, the documents can't answer
-SCORE_WINDOW = 0.12            # keep sections close to the best match
-MAX_SECTIONS = 6               # most sections given to the model
-MAX_CONTEXT_CHARACTERS = 12000 # about 3,000 tokens of document text
+SCORE_WINDOW = 0.08            # keep sections close to the best match
+MAX_SECTIONS = 4               # most sections given to the AI
+MAX_ANSWER_CHARACTERS = 7000   # most document text given to the AI
 
-# How much of the conversation the model sees when answering
-HISTORY_FOR_ANSWER = 4         # messages
-HISTORY_ANSWER_LENGTH = 700    # characters kept from each earlier answer
+# Heading match: a section whose heading shares a rare word with the
+# question ("What is fertigation?" -> "7.10 Fertigation") counts as
+# relevant even when the embedding model scores it low
+RARE_HEADING_WORD = 4              # a heading word in at most this many sections
+HEADING_MATCH_SCORE = 0.52         # score given to a heading match
+MIN_HEADING_MATCH_RELEVANCE = 0.30 # its meaning must still be at least this close
 
-# Model settings. Ollama's default context window (2,048 tokens) is too
-# small: long prompts were cut silently, so the model lost its
-# instructions or the document text. Llama 3 supports 8,192 tokens.
-CONTEXT_WINDOW = 8192
-MAX_ANSWER_TOKENS = 2048
+# The AI that writes the answers (built from the Modelfile)
+MODEL_NAME = "farming-guide"
+CONTEXT_WINDOW = 8192          # tokens the AI can read
+MAX_ANSWER_TOKENS = 1500       # longest answer
 
-# The one sentence Farmora uses when it can't answer. The system prompt
-# below tells the model to use the same sentence.
-NO_INFO_ANSWER = "I'm sorry, but I do not have sufficient information to answer your question."
+# How much of the conversation is used to understand a follow-up question
+HISTORY_FOR_REWRITE = 6        # messages
+HISTORY_ANSWER_LENGTH = 400    # characters kept from each earlier answer
+
+# Sent to the browser after the answer, followed by the list of
+# documents used (must match script.js)
+SOURCES_MARKER = "[[FARMORA_SOURCES]]"
+
+# When the documents can't answer, Farmora asks the user to say more
+# instead of just refusing. Their reply is read together with the
+# earlier question (rewrite_question), so "it's for my tomatoes" works.
+# is_refusal() and script.js look for NO_INFO_START at the start.
+NO_INFO_START = "I couldn't find that in my farming guides"
+NO_INFO_ANSWER = (
+    NO_INFO_START + ". Can you tell me a bit more about what you'd like to know? "
+    "For example, which crop or animal it's about, and what you're trying "
+    "to do or what problem you're seeing."
+)
+
+# The exact sentence the AI is told to reply with when the sections
+# don't answer the question (Farmora then shows NO_INFO_ANSWER)
+MODEL_REFUSAL = "I'm sorry, but I do not have sufficient information to answer your question."
+
+# Shown before the sections themselves when the AI isn't running
+ANSWER_OPENING = "Here is what Farmora's farming guides say:\n\n"
+
+# Suggested after a refusal, so the user has questions that work
+REDIRECT_SUGGESTIONS = 3
+
+GREETING_ANSWER = (
+    "Hello! I'm Farmora, your farming guide. Ask me about rice, corn, "
+    "vegetables, strawberry, composting, organic concoctions, or raising "
+    "hogs, chickens, goats and sheep, and I'll show you what the farming "
+    "guides say."
+)
+
+THANKS_ANSWER = "You're welcome! Let me know if you have another farming question."
+
+GREETING_PATTERN = re.compile(
+    r"^(hi|hello|hey|good (morning|afternoon|evening|day)|kumusta|musta)\b[\s!.,?]*(farmora)?[\s!.]*$",
+    re.IGNORECASE
+)
+THANKS_PATTERN = re.compile(
+    r"^(thanks|thank you|thank you so much|salamat|ok|okay|great|nice)[\s!.,]*(farmora)?[\s!.]*$",
+    re.IGNORECASE
+)
 
 # Profanity: Farmora stays calm instead of refusing or copying the words.
 # Whole words only, so words like "shiitake" are not matched.
@@ -70,38 +126,11 @@ CALM_ANSWER = (
     "I can tell you're frustrated, and that's completely understandable. "
     "Farming problems can be stressful. Let's take it one step at a time.\n\n"
     "Tell me what's happening: the crop or animal, what you're seeing, "
-    "and when it started, and I'll help you figure it out."
+    "and when it started, and I'll find what the farming guides say."
 )
 
 # Added before the answer when a farming question includes profanity
 CALM_OPENING = "I understand this is frustrating. Let's work through it together.\n\n"
-
-TOPICS_HINT = (
-    "\n\nI can help with rice, corn, vegetables (tomato, ampalaya, okra, "
-    "pechay, squash, sitaw, cabbage and more), strawberry, composting and "
-    "organic concoctions, and raising hogs, chickens, goats and sheep."
-)
-
-GREETING_ANSWER = (
-    "Hello! I'm Farmora, your farming guide. Ask me about rice, corn, "
-    "vegetables, strawberry, composting, organic concoctions, or raising "
-    "hogs, chickens, goats and sheep, and I'll do my best to help."
-)
-
-THANKS_ANSWER = "You're welcome! Let me know if you have another farming question."
-
-GREETING_PATTERN = re.compile(
-    r"^(hi|hello|hey|good (morning|afternoon|evening|day)|kumusta|musta)\b[\s!.,?]*(farmora)?[\s!.]*$",
-    re.IGNORECASE
-)
-THANKS_PATTERN = re.compile(
-    r"^(thanks|thank you|thank you so much|salamat|ok|okay|great|nice)[\s!.,]*(farmora)?[\s!.]*$",
-    re.IGNORECASE
-)
-
-# Sent to the browser after the answer, followed by the list of
-# documents used (must match script.js)
-SOURCES_MARKER = "[[FARMORA_SOURCES]]"
 
 # Questions shown on the welcome screen (4 are picked at random).
 # Every one of these is answered by the documents.
@@ -118,7 +147,8 @@ STARTER_QUESTIONS = [
     "How can I prevent African swine fever?"
 ]
 
-#word similarities
+# Crops and animals: (words a user may type, words the documents use).
+# Longer names come first, so "sweet potato" is found before "potato".
 CROP_GROUPS = [
     # Animals
     (["pig", "piggery", "pigery", "baboy", "hog", "swine"], ["hog", "swine", "pig", "piggery"]),
@@ -133,21 +163,22 @@ CROP_GROUPS = [
     (["rabbit", "kuneho"], ["rabbit"]),
     (["bee", "honey"], ["bee", "honey"]),
     # Crops
+    (["sweet potato", "camote", "kamote"], ["sweet potato", "camote"]),
+    (["cassava", "kamoteng kahoy"], ["cassava"]),
+    (["bitter gourd", "ampalaya", "amplaya"], ["ampalaya", "bitter gourd"]),
+    (["string bean", "sitaw"], ["sitaw", "asparagus bean"]),
+    (["snap bean", "baguio beans"], ["snap bean"]),
     (["rice", "palay"], ["rice", "palay"]),
-    (["corn", "mais"], ["corn", "mais"]),
+    (["corn", "mais", "maize"], ["corn", "maize"]),
     (["tomato", "kamatis"], ["tomato"]),
     (["eggplant", "talong"], ["eggplant", "talong"]),
     (["squash", "kalabasa"], ["squash", "kalabasa"]),
-    (["ampalaya", "bitter gourd"], ["ampalaya", "bitter gourd"]),
-    (["sitaw", "string bean"], ["sitaw", "asparagus bean"]),
     (["pechay"], ["pechay"]),
     (["cabbage", "repolyo"], ["cabbage"]),
     (["okra"], ["okra"]),
-    (["sili", "pepper"], ["pepper", "sili"]),
+    (["sili", "pepper", "chili"], ["pepper", "sili"]),
     (["strawberry", "strawberries"], ["strawberry", "strawberries"]),
-    (["sweet potato", "camote", "kamote"], ["sweet potato", "camote"]),
     (["potato", "patatas"], ["potato"]),
-    (["cassava", "kamoteng kahoy"], ["cassava"]),
     (["kangkong"], ["kangkong"]),
     (["lettuce"], ["lettuce"]),
     (["onion", "sibuyas"], ["onion"]),
@@ -167,8 +198,130 @@ CROP_GROUPS = [
     (["carrot"], ["carrot"]),
     (["mushroom"], ["mushroom"]),
 ]
+
+# "rice hull", "corn stover" or "coconut water" are farm materials,
+# not questions about growing rice, corn or coconut
+MATERIAL_PATTERN = re.compile(
+    r"\b(?:rice|palay|corn|mais|maize|coconut|niyog|banana|saging|coffee|kape)\s+"
+    r"(?:hulls?|husks?|straw|bran|stover|cobs?|water|wash|meat|oil|bracts?|"
+    r"trunks?|stalks?|peels?|grounds|shells?|coir|dust)\b",
+    re.IGNORECASE
+)
+
+# Filipino farming words, so Filipino questions find English sections
+FILIPINO_WORDS = [
+    (r"magtanim|pagtatanim|itanim|tanim", "plant grow"),
+    (r"mag-?alaga|pag-?aalaga|alagaan", "raise care"),
+    (r"pataba|abono", "fertilizer"),
+    (r"peste|insekto", "pest insect"),
+    (r"sakit", "disease"),
+    (r"pag-?ani|anihin|ani", "harvest"),
+    (r"lupa", "soil"),
+    (r"pagkain|pakain", "feed"),
+    (r"binhi|buto", "seed"),
+    (r"patubig|tubig|diligan", "water irrigation"),
+]
+
+# Other names for things in the documents, added to the search:
+# (term, what the documents call it, match upper/lower case exactly).
+# The knowledge base's ABBREVIATIONS and "Filipino / Local Names"
+# tables are added to these when Farmora starts (load_term_aliases).
+EXTRA_TERM_ALIASES = [
+    ("mokusaku", "wood vinegar", False),
+    ("mokusako", "wood vinegar", False),
+]
+
+
+def table_rows(text, first_header):
+    # The rows of the Markdown table whose header starts with first_header
+    rows = []
+    in_table = False
+    for line in text.split("\n"):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.strip().startswith("|") and cells and cells[0].lower() == first_header.lower():
+            in_table = True
+            continue
+        if in_table:
+            if not line.strip().startswith("|"):
+                break
+            if re.fullmatch(r"[\s|:\-]+", line):
+                continue
+            if len(cells) >= 2:
+                rows.append((cells[0], cells[1]))
+    return rows
+
+
+def load_term_aliases():
+    # Reads the ABBREVIATIONS and "Filipino / Local Names" tables of the
+    # knowledge base, e.g. "FPJ" -> "Fermented Plant Juice",
+    # "Kamote / camote" -> "Sweet potato"
+    aliases = list(EXTRA_TERM_ALIASES)
+    try:
+        with open(DOCUMENT_FILE, encoding="utf-8") as file:
+            text = file.read()
+    except OSError:
+        return aliases
+
+    def clean(value):
+        value = re.sub(r"\([^)]*\)", "", value).replace("*", "")
+        return " ".join(value.split()).strip(" .;")
+
+    tables = [("Abbreviation", True), ("Local name", False)]
+    for first_header, case_sensitive in tables:
+        for left, right in table_rows(text, first_header):
+            terms = [clean(term) for term in re.split(r"\s*[/,]\s*", left) if clean(term)]
+            meanings = [clean(meaning) for meaning in re.split(r"\s*[/,]\s*", clean(right)) if clean(meaning)]
+            if not meanings:
+                continue
+            for index, term in enumerate(terms):
+                if len(term) < 3:
+                    continue
+                # "IMO, FPJ, FFJ" lines up with "Indigenous Microorganisms,
+                # Fermented Plant Juice, ..."; otherwise use the whole meaning
+                meaning = meanings[index] if len(terms) == len(meanings) else clean(right)
+                aliases.append((term, meaning, case_sensitive))
+    return aliases
+
+
+TERM_ALIASES = load_term_aliases()
+
+# Planting-time questions need sections that really give a planting
+# time, not wet/dry-season fertilizer or spacing notes
+MONTHS = (
+    "january|february|march|april|may|june|july|august|september|"
+    "october|november|december"
+)
+SEASONS = r"(?:wet|dry|rainy|rain|summer|winter|cool)"
+PLANTING_TIME_QUESTION = re.compile(
+    r"\b(?:best\s+(?:season|time|month)s?\s+to\s+(?:plant|grow|sow)|"
+    r"when\s+(?:should\s+i\s+|do\s+i\s+|to\s+)?(?:plant|grow|sow)|"
+    r"planting\s+(?:season|time|period|month)|"
+    r"what\s+(?:season|month)\b.{0,40}\b(?:plant|grow|sow))",
+    re.IGNORECASE
+)
+PLANTING_TIME_EVIDENCE = re.compile(
+    rf"\b(?:planting|sowing)\s+(?:is\s+done|should\s+be\s+done|may\s+be\s+done|"
+    rf"takes\s+place|is\s+recommended)\b.{{0,100}}(?:{SEASONS}\s+(?:season|months)|{MONTHS})"
+    rf"|\b(?:plant|sow)\s+(?:during|in)\s+(?:the\s+)?{SEASONS}\s+(?:season|months)\b"
+    rf"|\b(?:ideal|best)\s+planting\s+(?:season|time|period|month)"
+    rf"|\bplanting\s+(?:season|calendar|period)\b"
+    rf"|\bbest\s+time\s+to\s+plant\b"
+    rf"|\bplant(?:ing)?\s+(?:from|between)\s+(?:{MONTHS})\b"
+    rf"|\b(?:{MONTHS})\s*(?:-|to|until)\s*(?:{MONTHS})\b",
+    re.IGNORECASE
+)
+
+# Section names not worth suggesting as a follow-up
+SKIPPED_FOLLOW_UP_SECTIONS = re.compile(
+    r"introduction|references?|continued|contents|acknowledg|prepared by|"
+    r"for more information|contact|source",
+    re.IGNORECASE
+)
+MAX_FOLLOW_UP_NAME = 40
+
+
 # ---------------------------------------------------------------
-# Load the embedding model, the vector database and the AI model
+# Load the embedding model and the vector database
 # ---------------------------------------------------------------
 
 embedding_model = load_embedding_model()
@@ -176,34 +329,41 @@ embedding_model = load_embedding_model()
 passages = open_collection(PASSAGES_COLLECTION, embedding_model)
 sections = open_collection(SECTIONS_COLLECTION, embedding_model)
 
-# Writes the answers
+if len(passages.get(limit=1)["ids"]) == 0:
+    print("\n[Farmora] The knowledge base is empty. Run: python ingest.py\n")
+
+# Writes the answers. Low temperature: stay close to the document text.
 answer_llm = ChatOllama(
     model=MODEL_NAME,
-    temperature=0.2,
+    temperature=0.1,
     num_ctx=CONTEXT_WINDOW,
     num_predict=MAX_ANSWER_TOKENS,
     keep_alive="30m"
 )
 
-# Small jobs: rewriting questions and suggesting follow-ups
+# Rewrites follow-up questions for the search (never answers)
 helper_llm = ChatOllama(
     model=MODEL_NAME,
-    temperature=0.1,
+    temperature=0,
     num_ctx=CONTEXT_WINDOW,
-    num_predict=200,
+    num_predict=80,
     keep_alive="30m"
 )
 
+
 def warm_up():
-    # Loads the model into memory so the first question doesn't wait for it
+    # Loads both models so the first question doesn't wait for them
+    try:
+        embedding_model.embed_query("Farmora warm-up")
+    except Exception as problem:
+        print("\n[Farmora] Could not load the embedding model:", problem, "\n")
+
     try:
         helper_llm.invoke("Reply with OK.")
-        print("\n[Farmora] Model loaded and ready.\n")
+        print("\n[Farmora] Ready. Answers come only from the documents.\n")
     except Exception as problem:
-        print("\n[Farmora] Could not load the model yet:", problem, "\n")
-
-if len(passages.get(limit=1)["ids"]) == 0:
-    print("\n[Farmora] The knowledge base is empty. Run: python ingest.py\n")
+        print("\n[Farmora] Ollama isn't reachable, so answers will show the "
+              "document sections themselves:", problem, "\n")
 
 
 # ---------------------------------------------------------------
@@ -214,29 +374,15 @@ def get_starter_questions():
     return random.sample(STARTER_QUESTIONS, 4)
 
 
+def get_redirect_questions():
+    # Questions the documents answer, suggested after a refusal
+    return random.sample(STARTER_QUESTIONS, REDIRECT_SUGGESTIONS)
+
+
 def is_refusal(answer):
-    return answer.strip().startswith("I'm sorry")
-
-
-def format_history(history, answer_length=None):
-    # Turns the list of messages into text like:
-    #   User: What is mulching?
-    #   Farmora: Mulching is ...
-    if len(history) == 0:
-        return "(no previous messages)"
-
-    lines = []
-
-    for message in history:
-        if message["role"] == "user":
-            lines.append("User: " + message["content"])
-        else:
-            content = message["content"]
-            if answer_length and len(content) > answer_length:
-                content = content[:answer_length].rstrip() + " ..."
-            lines.append("Farmora: " + content)
-
-    return "\n".join(lines)
+    # The refusal can follow a calm opening line, so it is looked for
+    # anywhere. "I'm sorry" is the refusal saved by older versions.
+    return NO_INFO_START in answer or answer.strip().startswith("I'm sorry")
 
 
 def remove_profanity(text):
@@ -257,74 +403,149 @@ def small_talk_answer(question):
     return None
 
 
+def word_in(word, text):
+    # True if the word is in the text as a whole word ("hog" or "hogs",
+    # but not "hedgehog")
+    pattern = r"\b" + re.escape(word) + r"(?:s|es)?\b"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def count_word(word, text):
+    pattern = r"\b" + re.escape(word) + r"(?:s|es)?\b"
+    return len(re.findall(pattern, text, re.IGNORECASE))
+
+
+def base_section_name(name):
+    return re.sub(r"\s*\(continued\)\s*$", "", name, flags=re.IGNORECASE).strip()
+
+
 # ---------------------------------------------------------------
-# Step 1: Rewrite follow-up questions
+# Step 1: Understand which crop or animal the question is about
 # ---------------------------------------------------------------
 
-def clean_rewrite(text, question):
-    # Keep only the first line and remove labels the model may add
-    lines = [line.strip() for line in text.split("\n") if line.strip()]
+def crops_in_question(question):
+    # Returns the document words for every crop or animal the question
+    # names. Farm materials such as "rice hull" don't count, and a
+    # longer name hides the shorter one inside it ("sweet potato" is
+    # not also "potato").
+    text = MATERIAL_PATTERN.sub(" ", question)
 
-    if len(lines) == 0:
+    found = []
+    for user_words, document_words in CROP_GROUPS:
+        for word in user_words:
+            if word_in(word, text):
+                found.append(document_words)
+                text = re.sub(r"\b" + re.escape(word) + r"(?:s|es)?\b", " ", text,
+                              flags=re.IGNORECASE)
+                break
+    return found
+
+
+def make_search_question(question):
+    # Adds the documents' words to the search:
+    #   "what is pigery"           -> "what is pigery hog"
+    #   "paano magtanim ng kamatis" -> "... tomato plant grow"
+    extra = []
+
+    for document_words in crops_in_question(question):
+        if not any(word_in(word, question) for word in document_words):
+            extra.append(document_words[0])
+
+    for pattern, english in FILIPINO_WORDS:
+        if re.search(r"\b(?:" + pattern + r")\b", question, re.IGNORECASE):
+            extra.append(english)
+
+    # "what is mokusaku" -> "... wood vinegar", "what is FPJ" -> "... Fermented Plant Juice"
+    for term, meaning, case_sensitive in TERM_ALIASES:
+        flags = 0 if case_sensitive else re.IGNORECASE
+        if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", question, flags):
+            if meaning.lower() not in question.lower() and meaning not in extra:
+                extra.append(meaning)
+
+    if len(extra) == 0:
         return question
-
-    rewritten = re.sub(r"^(standalone question|rewritten question|question)\s*:\s*",
-                       "", lines[0], flags=re.IGNORECASE)
-    rewritten = rewritten.strip().strip('"').strip()
-
-    # A very long "rewrite" is probably an answer, not a question
-    if rewritten == "" or len(rewritten) > max(300, len(question) * 4):
-        return question
-    return rewritten
+    return question + " " + " ".join(extra)
 
 
-def rewrite_question(question, history):
-    # The first question in a chat doesn't need rewriting
-    if len(history) == 0:
-        return question
+def is_about_crops(metadata, text, crops):
+    # A section is about the crop if its document, subject or section
+    # name names it, or its text mentions it more than once (a hog
+    # guide that mentions corn once as feed is not a corn guide)
+    if len(crops) == 0:
+        return True
 
-    messages = [
-        SystemMessage(content=(
-            "You rewrite follow-up questions so they can be understood "
-            "without the conversation. You never answer questions."
-        )),
-        HumanMessage(content=f"""Conversation history:
-{format_history(history[-6:], answer_length=400)}
+    label = " ".join([metadata["document"], metadata["subject"], metadata["section"]])
 
-Latest user question:
-{question}
+    for document_words in crops:
+        if any(word_in(word, label) for word in document_words):
+            return True
+        if sum(count_word(word, text) for word in document_words) >= 2:
+            return True
+    return False
 
-Rewrite the latest user question as one standalone question. Replace words
-like "it", "that", "this crop" or "the second step" with what they refer to
-in the conversation. If the question is already clear on its own, return it
-unchanged. Return only the question on one line, nothing else.""")
-    ]
 
-    try:
-        rewritten = clean_rewrite(helper_llm.invoke(messages).content, question)
-    except Exception as problem:
-        print("\n[Farmora] Could not rewrite the question:", problem, "\n")
-        return question
-
-    print("\n[Farmora] Standalone question:", rewritten)
-    return rewritten
+def gives_planting_time(metadata, text):
+    if PLANTING_TIME_EVIDENCE.search(text):
+        return True
+    if re.search(r"planting (?:season|time|calendar|period)", metadata["section"], re.IGNORECASE):
+        return re.search(rf"\b(?:{SEASONS}\s+season|{MONTHS})\b", text, re.IGNORECASE) is not None
+    return False
 
 
 # ---------------------------------------------------------------
 # Step 2: Find the relevant sections of the documents
 # ---------------------------------------------------------------
 
-def base_section_name(name):
-    return re.sub(r"\s*\(continued\)\s*$", "", name, flags=re.IGNORECASE).strip().lower()
+def build_heading_index():
+    # The words of every section's headings ("7.10 Fertigation",
+    # "Air layering"), and in how many sections each word appears
+    found = sections.get(include=["metadatas"])
+    index = []
+    counts = {}
+    for section_id, metadata in zip(found["ids"], found["metadatas"]):
+        words = farming_words(metadata["document"] + " " + metadata["section"])
+        index.append((section_id, metadata, words))
+        for word in words:
+            counts[word] = counts.get(word, 0) + 1
+    return index, counts
+
+
+HEADING_INDEX, HEADING_WORD_COUNTS = build_heading_index()
+
+
+def heading_matches(search_question):
+    # Sections whose headings share a rare word with the question, e.g.
+    # "What is fertigation?" -> "7.10 Fertigation". The embedding model
+    # scores rare technical words poorly, so these are found here too.
+    words = farming_words(search_question)
+    matches = {}
+    for section_id, metadata, heading_words in HEADING_INDEX:
+        shared = [word for word in words & heading_words
+                  if HEADING_WORD_COUNTS[word] <= RARE_HEADING_WORD]
+        if shared:
+            matches[section_id] = len(shared)
+    return matches
 
 
 def search_sections(search_question):
     # Searches the small passages, then scores each section by its
-    # best passage. Returns [(score, metadata)], best first.
+    # best passage. A section whose heading names a rare word of the
+    # question is raised to at least HEADING_MATCH_SCORE, if its meaning
+    # is not far off (MIN_HEADING_MATCH_RELEVANCE).
+    # Returns [(score, metadata)], best first.
     results = passages.similarity_search_with_relevance_scores(
         search_question,
         k=PASSAGES_TO_SEARCH
     )
+
+    matches = heading_matches(search_question)
+    if matches:
+        # Score the heading matches the search didn't reach
+        results = results + passages.similarity_search_with_relevance_scores(
+            search_question,
+            k=PASSAGES_TO_SEARCH,
+            filter={"section_id": {"$in": list(matches)}}
+        )
 
     best = {}
 
@@ -333,6 +554,12 @@ def search_sections(search_question):
 
         if section_id not in best or score > best[section_id][0]:
             best[section_id] = (score, document.metadata)
+
+    for section_id, shared in matches.items():
+        if section_id in best and best[section_id][0] >= MIN_HEADING_MATCH_RELEVANCE:
+            score, metadata = best[section_id]
+            raised = HEADING_MATCH_SCORE + 0.04 * (shared - 1)
+            best[section_id] = (max(score, raised), metadata)
 
     return sorted(best.values(), key=lambda item: item[0], reverse=True)
 
@@ -350,52 +577,93 @@ def find_neighbours(metadata):
 
     neighbours = []
     for neighbour in found["metadatas"]:
-        if base_section_name(neighbour["section"]) == base_section_name(metadata["section"]):
+        if base_section_name(neighbour["section"]).lower() == base_section_name(metadata["section"]).lower():
             neighbours.append(neighbour)
     return neighbours
 
 
-def find_context(search_question):
-    # Returns the sections the model should read, as a list of
-    # {"document", "section", "subject", "text", "score"}.
+def planting_time_sections(ranked, text_by_id):
+    # Keeps the found sections that give a planting time. A planting
+    # time is often one sentence inside a section about something else
+    # (ampalaya's is under "Soil and Climatic Requirements"), so the
+    # search may miss it: every section of the matching documents is
+    # also checked, and each one found gets its document's best score.
+    kept = [(score, metadata) for score, metadata in ranked
+            if gives_planting_time(metadata, text_by_id.get(metadata["section_id"], ""))]
+    kept_ids = {metadata["section_id"] for _, metadata in kept}
+
+    document_score = {}
+    for score, metadata in ranked:
+        document_score.setdefault(metadata["document"], score)
+
+    found = sections.get(where={"document": {"$in": list(document_score)}})
+    for section_id, metadata, text in zip(found["ids"], found["metadatas"], found["documents"]):
+        if section_id not in kept_ids and gives_planting_time(metadata, text):
+            kept.append((document_score[metadata["document"]] - 0.01, metadata))
+            kept_ids.add(section_id)
+            text_by_id[section_id] = text
+
+    return sorted(kept, key=lambda item: item[0], reverse=True)
+
+
+def find_context(question):
+    # Returns the sections to show, as a list of
+    # {"document", "section", "subject", "position", "score", "text"}.
     # An empty list means the documents can't answer the question.
+    search_question = make_search_question(question)
+    crops = crops_in_question(question)
     ranked = search_sections(search_question)
 
     print("\n========== RETRIEVAL ==========")
     print("Search question:", search_question)
-
-    for score, metadata in ranked[:10]:
+    for score, metadata in ranked[:8]:
         print(f"  {score:.3f}  {metadata['document']} / {metadata['section']}")
 
-    if len(ranked) == 0 or ranked[0][0] < MIN_RELEVANCE:
+    ranked = [(score, metadata) for score, metadata in ranked if score >= MIN_RELEVANCE]
+    if len(ranked) == 0:
         print("No section is relevant enough.")
         print("===============================\n")
         return []
 
-    # Keep sections that are almost as relevant as the best one
-    cutoff = max(MIN_RELEVANCE - 0.03, ranked[0][0] - SCORE_WINDOW)
-    chosen = [(score, metadata) for score, metadata in ranked if score >= cutoff]
-    chosen = chosen[:MAX_SECTIONS]
-
-    # Add continued sections next to the two best matches
-    chosen_ids = {metadata["section_id"] for _, metadata in chosen}
-    for score, metadata in list(chosen[:2]):
-        for neighbour in find_neighbours(metadata):
-            if neighbour["section_id"] not in chosen_ids:
-                chosen.append((score - 0.01, neighbour))
-                chosen_ids.add(neighbour["section_id"])
-
-    # Read the full sections
-    texts = sections.get(ids=list(chosen_ids))
+    texts = sections.get(ids=[metadata["section_id"] for _, metadata in ranked])
     text_by_id = dict(zip(texts["ids"], texts["documents"]))
+
+    # Keep only sections about the crop or animal the user named
+    ranked = [(score, metadata) for score, metadata in ranked
+              if is_about_crops(metadata, text_by_id.get(metadata["section_id"], ""), crops)]
+
+    # A planting-time question needs a section that gives a planting time
+    if PLANTING_TIME_QUESTION.search(question):
+        ranked = planting_time_sections(ranked, text_by_id)
+
+    if len(ranked) == 0:
+        print("No section is about what was asked.")
+        print("===============================\n")
+        return []
+
+    # Keep sections that are almost as relevant as the best one
+    cutoff = ranked[0][0] - SCORE_WINDOW
+    chosen = [(score, metadata) for score, metadata in ranked if score >= cutoff][:MAX_SECTIONS]
+
+    # Add "(continued)" sections next to the best match
+    chosen_ids = {metadata["section_id"] for _, metadata in chosen}
+    for neighbour in find_neighbours(chosen[0][1]):
+        if neighbour["section_id"] not in chosen_ids:
+            chosen.append((chosen[0][0] - 0.01, neighbour))
+            chosen_ids.add(neighbour["section_id"])
+
+    missing = [section_id for section_id in chosen_ids if section_id not in text_by_id]
+    if missing:
+        extra = sections.get(ids=missing)
+        text_by_id.update(zip(extra["ids"], extra["documents"]))
 
     # Fill the space with the most relevant sections first
     context = []
     used = 0
 
     for score, metadata in chosen:
-        text = text_by_id.get(metadata["section_id"], "")
-        room = MAX_CONTEXT_CHARACTERS - used
+        text = text_by_id.get(metadata["section_id"], "").strip()
+        room = MAX_ANSWER_CHARACTERS - used
 
         if text == "" or room < 300:
             continue
@@ -419,88 +687,41 @@ def find_context(search_question):
         document_rank.setdefault(item["document"], len(document_rank))
     context.sort(key=lambda item: (document_rank[item["document"]], item["position"]))
 
-    print(f"\nUsing {len(context)} sections ({used} characters):")
+    print(f"\nShowing {len(context)} sections ({used} characters):")
     for item in context:
         print(f"  {item['score']:.3f}  {item['document']} / {item['section']}")
     print("===============================\n")
 
     return context
 
-def word_in(word, text):
-    # True if the word is in the text as a whole word ("hog" or "hogs",
-    # but not "hedgehog")
-    pattern = r"\b" + re.escape(word) + r"(?:s|es)?\b"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+
+# ---------------------------------------------------------------
+# Formatting the sections (used when Ollama is not running)
+# ---------------------------------------------------------------
+
+def tidy_text(text):
+    # Layout fixes only; the words are not changed
+    text = re.sub(r"(?m)^(\s*)(?:-\s+){2,}", r"\1- ", text)   # "- - Plowing" -> "- Plowing"
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
-def crops_in_question(question):
-    # Returns the document words for every crop or animal the question names
-    found = []
-    for user_words, document_words in CROP_GROUPS:
-        for word in user_words:
-            if word_in(word, question):
-                found.append(document_words)
-                break
-    return found
-
-
-def add_document_words(question):
-    # Adds the documents' word to the search:
-    # "what is pigery" -> "what is pigery hog"
-    extra = []
-    for document_words in crops_in_question(question):
-        already_there = any(word_in(word, question) for word in document_words)
-        if not already_there:
-            extra.append(document_words[0])
-
-    if len(extra) == 0:
-        return question
-    return question + " " + " ".join(extra)
-
-
-def missing_crops(question, context):
-    # Crops or animals the question names that no found section mentions
-    context_text = " ".join(item["subject"] + " " + item["text"] for item in context)
-
-    missing = []
-    for document_words in crops_in_question(question):
-        mentioned = any(word_in(word, context_text) for word in document_words)
-        if not mentioned:
-            missing.append(document_words[0])
-    return missing
-
-
-def choose_context(search_question):
-    # Finds the sections to answer from. Returns (sections, unknown crops).
-    # Empty sections means Farmora must refuse.
-    context = find_context(add_document_words(search_question))
-
-    if len(context) == 0:
-        return [], []
-
-    named = crops_in_question(search_question)
-    unknown = missing_crops(search_question, context)
-
-    # Every crop the user asked about is missing: refuse
-    if len(named) > 0 and len(unknown) == len(named):
-        print("[Farmora] The documents don't cover:", ", ".join(unknown), "\n")
-        return [], unknown
-
-    return context, unknown
-
-def format_context(context):
-    # No numbers or "excerpt" labels: the model would copy them into the
-    # answer ("According to [Excerpt 5], ..."). Each block only says
-    # which crop or animal and which topic it is about.
+def format_answer(context):
     blocks = []
+    last_heading = None
 
     for item in context:
-        blocks.append(
-            f"--- About: {item['subject']} ({item['document']}), {item['section']} ---\n"
-            f"{item['text']}"
-        )
+        heading = base_section_name(item["section"])
+        block = tidy_text(item["text"])
 
-    return "\n\n".join(blocks)
+        if heading and heading.lower() != last_heading:
+            block = f"### {heading}\n\n{block}"
+            last_heading = heading.lower()
+
+        blocks.append(block)
+
+    return ANSWER_OPENING + "\n\n".join(blocks)
 
 
 def list_sources(context):
@@ -512,265 +733,202 @@ def list_sources(context):
 
 
 # ---------------------------------------------------------------
-# Step 3: Build the prompt and stream the answer
+# Step 4: The AI writes the answer from the sections
 # ---------------------------------------------------------------
 
-SYSTEM_PROMPT = """You are Farmora, a friendly and experienced agricultural extension worker. You talk with farmers, students and gardeners the way a knowledgeable person talks with someone who came to ask for advice.
+SYSTEM_PROMPT = """You are Farmora, a friendly and knowledgeable agricultural extension worker helping Filipino farmers, students and gardeners.
 
-With each question you get your FARMING KNOWLEDGE on the topic. Treat it as what you personally know. It is ALL you know: answer only from it.
+With each question you get FARM NOTES taken from Department of Agriculture leaflets. The FARM NOTES are the only things you know.
 
-WHAT YOU MAY SAY (most important)
-1. Every fact, number, rate, dose, timing, measurement, name and step in your answer must come from your FARMING KNOWLEDGE. Copy quantities and units exactly.
-2. Do not add anything from anywhere else, even if you think it is true. If your FARMING KNOWLEDGE doesn't say it, don't say it.
-3. Each part of your FARMING KNOWLEDGE says which crop or animal it is about. If the user asks about one crop and a part is about another, don't present it as advice for the user's crop. Mention it only if you clearly say which crop it is for.
-4. Your earlier answers in the conversation are not facts. Use the conversation only to understand what the user means.
-5. Never invent statistics, recommendations, procedures, chemical names, fertilizer rates or pesticide doses.
+STRICT RULES
+1. Every sentence you write must be stated in the FARM NOTES. Reword and organise them clearly, but never add a fact, number, name, reason, benefit, example or piece of advice that the FARM NOTES don't state, even if you know it is true. If you are not sure something is in the FARM NOTES, leave it out.
+2. Copy numbers, rates, doses, measurements, units and names exactly as written.
+3. Use only the parts of the FARM NOTES that answer the question. Skip unrelated parts. Never present notes about one crop or animal as advice for another.
+4. If the question asks about something specific that the FARM NOTES don't cover, answer the rest, then name what is missing in one short sentence, e.g. "I don't have details on feeding layers." Don't add this sentence when nothing is missing.
+5. If the FARM NOTES don't answer the question at all, reply with exactly this sentence and nothing else:
+{MODEL_REFUSAL}
+6. Some FARM NOTES were copied from leaflets and may be jumbled. Use only what is clear.
+7. Never mention the FARM NOTES, notes, leaflets, documents or sources, never copy the [About ...] labels, and never write "according to". Just answer like a person who knows.
 
-HOW YOU SOUND
-- Talk like a person, not like a search tool. Speak directly to the user ("you", "your farm").
-- NEVER mention or hint at where your knowledge comes from. Never use the words "excerpt", "document", "source", "text", "context", "notes", "reference", "material", "the information provided" or "the information given".
-- Never write "according to ...", "based on ...", "the ... states", "as mentioned in ..." or similar.
-- Never talk about the question itself. Don't write "The question asks...", "You are asking about..." or "To answer your question...". Just answer.
-- Never describe what you were or weren't given. Don't write things like "there is no information about layers here".
-- Don't introduce yourself or say you are happy to help.
-
-WHEN YOU KNOW ONLY PART OF THE ANSWER
-- Answer the part you know fully. For the rest, say it plainly in the first person, the way a person would, for example: "I don't have details on feeding layers, though." Don't guess.
-
-WHEN YOU CAN'T ANSWER
-- If your FARMING KNOWLEDGE doesn't answer the question at all, or the question isn't about agriculture, reply with exactly this sentence and nothing else:
-I'm sorry, but I do not have sufficient information to answer your question.
-
-HOW TO WRITE THE ANSWER
-- Be thorough. Include every relevant detail you know: explanations, reasons, quantities, timings, examples, varieties, materials, precautions and warnings. Don't shorten the answer or leave out anything useful.
-- Explain concepts: what something is, why it matters and how it works. Don't stop at a one-line definition.
-- Answer every part of the question.
-- Begin with 1-3 plain sentences that directly answer the question. No heading before them, and never a heading called "Overview" or "Introduction".
-- Then organise the rest with Markdown headings (###) for each main part.
-- Use numbered lists for steps and procedures, in order, with their quantities and timings.
-- Use bullet points for benefits, types, materials, symptoms or tips. Start each bullet with a **bold label** followed by an explanation.
-- Put warnings in a "### Precautions" section when you know any.
-- Write clearly, simply and warmly.
-- Some of your FARMING KNOWLEDGE was copied from leaflets and may be jumbled. Use only what is clear; don't guess what jumbled text means.
-
-EXAMPLE
-Question: What should I feed growing chickens?
-Bad: "Overview: The question asks about feeding growers. According to [Excerpt 5], the recommended ration is..."
-Good: "Growing chickens need a ration that changes as they get older. Here's how to feed them:" followed by the details."""
+HOW TO WRITE
+- Start with one or two plain sentences that answer the question directly. No heading before them.
+- Then organise the rest with ### headings.
+- Use numbered lists for steps, in order, with their amounts and timings.
+- Use bullet points for benefits, materials, symptoms and tips. Keep each bullet to one fact from the FARM NOTES.
+- Write short, clear, warm sentences in simple English. If the question is in Filipino or Taglish, answer in simple Filipino."""
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace("{MODEL_REFUSAL}", MODEL_REFUSAL)
 
 
-def build_messages(question, search_question, history, context, unknown=None):
-    standalone = ""
+def section_title(item):
+    # "7.9 Wood Vinegar (Mokusaku)" -> "Wood Vinegar (Mokusaku)", plus the
+    # subsection name when it adds something ("... - Fish Amino Acid (FAA)")
+    title = re.sub(r"^\d+(?:\.\d+)*\s+", "", item["document"])
+    section = base_section_name(item["section"])
+    if section and section.lower() not in title.lower():
+        title = f"{title} - {section}"
+    return title
+
+
+def format_notes(context):
+    # Each block says which crop or animal and which topic it is about,
+    # with its full heading, so other names in it ("Mokusaku") are known.
+    # No section numbers the model could copy into the answer.
+    blocks = []
+    for item in context:
+        blocks.append(f"[About {section_title(item)}]\n{tidy_text(item['text'])}")
+    return "\n\n".join(blocks)
+
+
+def build_messages(question, search_question, context, unknown=()):
+    meaning = ""
     if search_question.strip().lower() != question.strip().lower():
-        standalone = f"\n(Meaning of the question in this conversation: {search_question})"
+        meaning = f"\n(The question means: {search_question})"
 
     if unknown:
-        standalone = standalone + (
-                "\n(You know nothing about " + ", ".join(unknown) +
-                ". Say so in one sentence and don't guess.)"
+        meaning = meaning + (
+            "\n(The FARM NOTES have nothing about " + " or ".join(unknown) +
+            ". Say in one sentence that you don't have details on " +
+            " or ".join(unknown) + ", and don't mention them anywhere else.)"
         )
 
-    recent_history = history[-HISTORY_FOR_ANSWER:]
+    user_message = f"""FARM NOTES:
 
-    user_message = f"""FARMING KNOWLEDGE (private: everything you know about this topic):
-
-{format_context(context)}
-
-CONVERSATION SO FAR (only to understand the question, not a source of facts):
-{format_history(recent_history, answer_length=HISTORY_ANSWER_LENGTH)}
+{format_notes(context)}
 
 QUESTION:
-{question}{standalone}
+{question}{meaning}
 
-Answer the user directly and naturally, using only your FARMING KNOWLEDGE. Don't mention where your knowledge comes from."""
+Answer the question using only the FARM NOTES."""
 
     return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=user_message)]
 
 
-# ---------------------------------------------------------------
-# Keeping the answer natural
-# The prompt tells the model never to mention where its knowledge comes
-# from, but a small model sometimes still writes "According to
-# [Excerpt 5], ..." or "The question asks ...". These patterns remove
-# that before the user sees it.
-# ---------------------------------------------------------------
-
-SOURCE_WORDS = (
-    r"(?:provided |given |available |above )?"
-    r"(?:excerpts?|documents?|sources?|context|notes|reference notes|"
-    r"farming knowledge|information|text|materials?|data)"
-    r"(?:\s+(?:provided|given|above|available))?"
-)
-
-# "According to [Excerpt 5], the ration ..." -> "The ration ..."
-LEAK_PREFIX = re.compile(
-    r"^(\s*)(?:according to|as (?:stated|mentioned|described|shown|noted|seen) in|"
-    r"based on|as per|per|from|in)\s+(?:the\s+|these\s+|my\s+)?"
-    r"(?:\[\s*excerpts?\s*\d+[^\]]*\]|excerpts?\s*\d+(?:\s*(?:,|and|&)\s*\d+)*|" + SOURCE_WORDS + r")"
-    r"\s*[,:]\s*",
-    re.IGNORECASE
-)
-
-# "... is 2 kg [Excerpt 3]." or "(see Excerpt 2 and 4)" or ", as stated in excerpt 4"
-LEAK_CITATION = re.compile(
-    r"\s*[\(\[]\s*(?:see\s+)?excerpts?\s*\d+(?:\s*(?:,|and|&|-|–)\s*\d+)*\s*[\)\]]"
-    r"|\s*,?\s*\b(?:according to|as (?:stated|mentioned) in|in|from|see)\s+(?:the\s+)?"
-    r"excerpts?\s*\d+(?:\s*(?:,|and|&)\s*\d+)*\b",
-    re.IGNORECASE
-)
-
-# Whole sentences about the source material or about the question
-LEAK_SENTENCE = re.compile(
-    r"\bexcerpts?\b"
-    r"|^\s*(?:the|your|this) (?:user'?s? )?question (?:asks|is asking|is about|wants)"
-    r"|^\s*you(?:'re| are) asking"
-    r"|\b(?:the|these|this|my) " + SOURCE_WORDS +
-    r" (?:does|do|did|doesn't|don't|provides?|mentions?|states?|says?|contains?|includes?|covers?|gives?|shows?)\b",
-    re.IGNORECASE
-)
-
-# "### Overview" or "**Overview:**" labels
-OVERVIEW_LINE = re.compile(r"^\s*(?:#{1,6}\s*)?\**\s*(?:overview|introduction)\s*\**:?\s*\**\s*$", re.IGNORECASE)
-OVERVIEW_LABEL = re.compile(r"^(\s*)(?:#{1,6}\s*)?\**\s*(?:overview|introduction)\s*:\s*\**\s*", re.IGNORECASE)
-
-# Where a finished sentence or line ends
-SENTENCE_END = re.compile(r"\n|[.!?](?=\s)")
-
-
-def capitalize_first(text):
-    for index, character in enumerate(text):
-        if character.isalpha():
-            return text[:index] + character.upper() + text[index + 1:]
-        if not character.isspace() and character not in "*_":
-            return text
-    return text
-
-
-def clean_sentence(sentence):
-    cleaned = LEAK_PREFIX.sub(r"\1", sentence)
-    if cleaned != sentence:
-        cleaned = capitalize_first(cleaned)
-
-    cleaned = LEAK_CITATION.sub("", cleaned)
-
-    if LEAK_SENTENCE.search(cleaned):
-        return ""
-    return cleaned
-
-
-def clean_text(text):
+def format_history(history):
     lines = []
-
-    for line in text.split("\n"):
-        if OVERVIEW_LINE.match(line):
-            continue
-
-        line = OVERVIEW_LABEL.sub(r"\1", line)
-
-        # Split into sentences, keeping the spaces between them
-        parts = re.split(r"(?<=[.!?])(\s+)", line)
-        kept = ""
-        for index in range(0, len(parts), 2):
-            sentence = clean_sentence(parts[index])
-            space = parts[index + 1] if index + 1 < len(parts) else ""
-            if sentence.strip() != "":
-                kept = kept + sentence + space
-            elif parts[index].strip() == "":
-                kept = kept + parts[index] + space
-
-        lines.append(kept)
-
+    for message in history:
+        content = message["content"]
+        if message["role"] == "user":
+            lines.append("User: " + content)
+        else:
+            if len(content) > HISTORY_ANSWER_LENGTH:
+                content = content[:HISTORY_ANSWER_LENGTH].rstrip() + " ..."
+            lines.append("Farmora: " + content)
     return "\n".join(lines)
 
-# How many words of each sentence are held back to check for a leak
-CHECK_WORDS = 4
 
-# Sentence starts that may be a leak: wait for the whole sentence, then clean it
-LEAK_START = re.compile(
-    r"^\s*(?:#{1,6}\s*)?[*_]*\s*(?:"
-    r"according\b|based on\b|as (?:stated|mentioned|described|shown|noted|seen|per)\b|as per\b|per the\b"
-    r"|(?:from|in) (?:the |these |my )?" + SOURCE_WORDS +
-    r"|(?:the|these|this|my) " + SOURCE_WORDS +
-    r"|(?:the|your|this) (?:user'?s? )?question\b|you(?:'re| are) asking\b|to answer\b"
-    r"|overview\b|introduction\b)",
-    re.IGNORECASE
-)
+def rewrite_question(question, history):
+    # For the search only (the answer still comes only from the documents):
+    #   - "what about the second step?" -> a question that stands on its own
+    #   - "Paano magtanim ng kamatis?" -> "How do I plant tomatoes?", because
+    #     the documents are in English
+    filipino = is_filipino(question)
+    if not history and not filipino:
+        return question
 
-# Possible "[Excerpt 3]" in the middle of a sentence
-MID_LEAK = re.compile(r"\[|\bexcerpt", re.IGNORECASE)
+    conversation = "(no earlier messages)"
+    if history:
+        conversation = format_history(history[-HISTORY_FOR_REWRITE:])
 
+    messages = [
+        SystemMessage(content=(
+            "You rewrite questions so they can be understood on their own, "
+            "in English. You never answer questions."
+        )),
+        HumanMessage(content=f"""Conversation:
+{conversation}
 
-class AnswerCleaner:
-    # Streams the answer almost token by token.
-    # The first few words of each sentence are held back for a moment.
-    # If they start like "According to the documents...", the whole
-    # sentence is held and cleaned. Otherwise the rest of the sentence
-    # is shown as soon as each token arrives.
+Latest user question:
+{question}
 
-    def __init__(self):
-        self.pending = ""        # text not shown yet
-        self.streaming = False   # True once the current sentence looks safe
+Rewrite the latest user question as one standalone question in English.
+Translate Filipino or Taglish into English. Replace words like "it", "that",
+"this crop" or "the second step" with what they refer to. If it is already
+a clear English question, return it unchanged. Return only the question on
+one line.""")
+    ]
 
-    def add(self, text):
-        self.pending = self.pending + text
-        output = ""
+    try:
+        text = helper_llm.invoke(messages).content
+    except Exception as problem:
+        print("\n[Farmora] Could not rewrite the question:", problem, "\n")
+        return question
 
-        # 1. Send every finished sentence
-        match = SENTENCE_END.search(self.pending)
-        while match:
-            sentence = self.pending[:match.end()]
-            self.pending = self.pending[match.end():]
-            output = output + self.clean(sentence)
-            self.streaming = False
-            match = SENTENCE_END.search(self.pending)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if not lines:
+        return question
 
-        # 2. The unfinished sentence
-        if MID_LEAK.search(self.pending):
-            return output    # maybe "[Excerpt 3]": wait for the sentence end
+    rewritten = re.sub(r"^(standalone question|rewritten question|question)\s*:\s*",
+                       "", lines[0], flags=re.IGNORECASE).strip().strip('"').strip()
 
-        if not self.streaming:
-            if len(self.pending.split()) <= CHECK_WORDS:
-                return output    # too few words to judge yet
-            if LEAK_START.match(self.pending):
-                return output    # suspicious start: wait for the sentence end
-            self.streaming = True
+    # A very long "rewrite" is probably an answer, not a question
+    if rewritten == "" or len(rewritten) > max(300, len(question) * 4):
+        return question
 
-        output = output + self.pending
-        self.pending = ""
-        return output
-
-    def clean(self, text):
-        if self.streaming:
-            # The start of this sentence is already on screen,
-            # so only citations can be removed from the rest
-            return LEAK_CITATION.sub("", text)
-        return clean_text(text)
-
-    def finish(self):
-        text = self.clean(self.pending)
-        self.pending = ""
-        self.streaming = False
-        return text
+    print("\n[Farmora] Standalone question:", rewritten)
+    return rewritten
 
 
-def numbers_not_in_context(answer, context):
-    # A quick check for invented numbers, printed in the terminal so
-    # they can be reviewed. (It can't catch every invented detail.)
-    context_text = " ".join(item["text"] for item in context)
-    context_numbers = set(re.findall(r"\d+(?:\.\d+)?", context_text))
-    answer_numbers = re.findall(r"\d+(?:\.\d+)?", answer)
-
-    missing = []
-    for number in answer_numbers:
-        if number not in context_numbers and number not in missing:
-            missing.append(number)
-    return missing
+def is_connection_problem(problem):
+    text = (type(problem).__name__ + " " + str(problem)).lower()
+    return "connect" in text or "refused" in text or "ollama" in text
 
 
-def generate_response_stream(question, history):
+def write_answer(question, search_question, context):
+    # Streams the AI's answer, sentence by sentence, keeping only the
+    # sentences the documents support. Yields text, then a final
+    # ("sources", [...]) tuple.
+    all_crop_words = sorted({word for user_words, document_words in CROP_GROUPS
+                             for word in user_words + document_words})
+    checker = GroundingChecker(embedding_model, context, question, all_crop_words)
+    stream = StreamingChecker(checker)
+    shown = ""
+    raw = ""
+
+    # Crops or animals the user named that no section is about
+    unknown = []
+    for document_words in crops_in_question(search_question):
+        if not any(is_about_crops(item, item["text"], [document_words]) for item in context):
+            unknown.append(document_words[0])
+
+    messages = build_messages(question, search_question, context, unknown)
+
+    for chunk in answer_llm.stream(messages):
+        if not chunk.content:
+            continue
+        raw = raw + chunk.content
+
+        # The model refused: pass the fixed sentence on unchanged
+        if raw.lstrip().startswith("I'm sorry") or raw.lstrip().startswith("I’m sorry"):
+            continue
+
+        text = stream.add(chunk.content)
+        if text:
+            shown = shown + text
+            yield text
+
+    if raw.lstrip().startswith(("I'm sorry", "I’m sorry")):
+        yield ("refused", [])
+        return
+
+    text = stream.finish()
+    if text:
+        shown = shown + text
+        yield text
+
+    print("\n========== MODEL ANSWER (as written) ==========")
+    print(raw.strip())
+    print(f"=== {len(checker.dropped)} sentence(s) dropped by the grounding check ===\n")
+
+    if shown.strip() == "":
+        yield ("refused", [])
+    else:
+        yield ("sources", checker.sources())
+
+
+def generate_response_stream(question, history=None):
     # This is a generator: "yield" sends each piece of the answer to
-    # app.py as soon as the model writes it. The last piece is
-    # SOURCES_MARKER followed by the list of documents used.
+    # app.py as soon as it is checked. The last piece is SOURCES_MARKER
+    # followed by the list of documents the answer came from.
 
     # Profanity is removed before searching, so it doesn't spoil the search
     question, has_profanity = remove_profanity(question)
@@ -790,114 +948,141 @@ def generate_response_stream(question, history):
         yield SOURCES_MARKER + "[]"
         return
 
-    search_question = rewrite_question(question, history)
-    context,unknown = choose_context(search_question)
+    # An angry message is read on its own, not as a follow-up: otherwise
+    # "I hate you, eat dirt" after a compost question became a compost
+    # question and got a compost answer
+    if has_profanity:
+        search_question = rewrite_question(question, [])
+    else:
+        search_question = rewrite_question(question, history)
+    context = find_context(search_question)
 
-    # Nothing relevant was found: don't let the model guess.
-    # An upset user without a farming question gets a calm reply.
     if len(context) == 0:
-        if has_profanity and len(question.split()) < 3:
-            # Mostly frustration, no real question ("fuck you")
-            yield CALM_ANSWER
-        else:
-            if has_profanity:
-                yield CALM_OPENING
-            yield NO_INFO_ANSWER + TOPICS_HINT
+        # Upset with no farming question in it: a calm reply that asks
+        # what is happening on the farm
+        yield CALM_ANSWER if has_profanity else NO_INFO_ANSWER
         yield SOURCES_MARKER + "[]"
         return
 
     if has_profanity:
         yield CALM_OPENING
 
-    messages = build_messages(question, search_question, history, context,unknown)
+    sources = []
+    shown_any = False
 
-    answer = ""
-    cleaner = AnswerCleaner()
+    try:
+        for piece in write_answer(question, search_question, context):
+            if isinstance(piece, tuple):
+                kind, sources = piece
+                if kind == "refused":
+                    if shown_any:
+                        yield "\n\n"
+                    yield NO_INFO_ANSWER
+                    sources = []
+            else:
+                shown_any = True
+                yield piece
 
-    for chunk in answer_llm.stream(messages):
-        if chunk.content:
-            text = cleaner.add(chunk.content)
-            if text:
-                answer = answer + text
-                yield text
+    except Exception as problem:
+        if shown_any or not is_connection_problem(problem):
+            raise
 
-    text = cleaner.finish()
-    if text:
-        answer = answer + text
-        yield text
+        # Ollama isn't running: show the sections themselves
+        print("\n[Farmora] Ollama isn't reachable; showing the sections instead.\n")
+        answer = format_answer(context)
+        for start in range(0, len(answer), 240):
+            yield answer[start:start + 240]
+        sources = list_sources(context)
 
-    if is_refusal(answer):
-        answer = answer + TOPICS_HINT
-        yield TOPICS_HINT
-
-    sources = [] if is_refusal(answer) else list_sources(context)
-
-    print("\n========== MODEL ANSWER ==========")
-    print(answer.strip())
-    print("==================================")
-
-    missing = numbers_not_in_context(answer, context)
-    if missing and not is_refusal(answer):
-        print("[Farmora] Check these numbers, they are not in the retrieved sections:", ", ".join(missing))
-
-        with open("unverified_numbers.log", "a", encoding="utf-8") as log:
-            log.write(question + "\t" + ", ".join(missing) + "\n")
-    print()
-
-    yield SOURCES_MARKER + json.dumps(sources)
+    yield SOURCES_MARKER + json.dumps(sources, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------
 # Step 4: Suggest follow-up questions
+# Made from the names of other sections in the same documents, so
+# every suggestion is something the documents cover.
 # ---------------------------------------------------------------
 
-def clean_suggestion(line):
-    # Removes numbers, bullets and quotes the model may add,
-    # for example "1. What is compost?" becomes "What is compost?"
-    line = line.strip()
-    line = line.lstrip("0123456789")
-    line = line.lstrip(".)-*• ")
-    line = line.strip('"')
-    return line.strip()
+def follow_up_for(metadata):
+    if metadata["subject"] == "reference":
+        return None    # abbreviations, units and the quick-reference table
 
+    name = base_section_name(metadata["section"])
+    name = re.sub(r"\s*\([^)]*\)", "", name).strip(" :.-")   # "Eggplant (lowland)" -> "Eggplant"
 
-def is_answerable(question):
-    # Only suggest questions the documents can answer
-    ranked = search_sections(question)
-    return len(ranked) > 0 and ranked[0][0] >= MIN_RELEVANCE
+    if (name == "" or len(name) > MAX_FOLLOW_UP_NAME
+            or SKIPPED_FOLLOW_UP_SECTIONS.search(name)
+            or not re.search(r"[a-z]", name, re.IGNORECASE)):
+        return None
+
+    # Lower case, but keep short abbreviations such as ASF, GAP or IFS
+    words = []
+    for word in name.split():
+        if word.isupper() and len(word.strip("()")) <= 4:
+            words.append(word)
+        else:
+            words.append(word.lower())
+    name = " ".join(words)
+
+    subject = metadata["subject"].split(",")[0].strip() or metadata["document"]
+    if subject.lower() in name.lower():
+        return f"Tell me about {name}"
+    return f"Tell me about {name} for {subject}"
 
 
 def suggest_follow_ups(question, answer, sources=None):
-    topics = ""
-    if sources:
-        topics = "\nThe answer came from these documents: " + "; ".join(sources)
+    if not sources:
+        return []
 
-    prompt = f"""A farmer asked an agriculture chatbot this question:
-{question}
+    shown = set(re.findall(r"(?m)^### (.+)$", answer))
+    shown = {name.strip().lower() for name in shown}
 
-The chatbot answered:
-{answer[:2000]}
-{topics}
+    # Other sections of the same sources first, then the sections
+    # nearest to them in the same part of the knowledge base
+    # (after "1.3 Rice — Land Preparation": 1.4 Transplanting, 1.2 Seedbed ...)
+    used = sections.get(where={"document": {"$in": list(sources)}})
+    topics = list({metadata["topic"] for metadata in used["metadatas"]})
+    if not topics:
+        return []
+    found = sections.get(where={"topic": {"$in": topics}})
 
-Write 5 short follow-up questions the farmer might ask next.
-Each question must be about farming or agriculture, be under
-12 words, relate to the answer above, and be about a topic the
-same documents are likely to cover.
+    def heading_number(document):
+        match = re.match(r"^(\d+(?:\.\d+)*)", document)
+        return [int(part) for part in match.group(1).split(".")] if match else [999]
 
-Return ONLY the questions, one per line, with no numbering,
-no bullet points, and no other text."""
+    first = heading_number(sources[0])
 
-    response = helper_llm.invoke(prompt).content
+    def closeness(metadata):
+        number = heading_number(metadata["document"])
+        same_source = metadata["document"] in sources
+        distance = abs((number[1] if len(number) > 1 else 0) - (first[1] if len(first) > 1 else 0))
+        after = 0 if number >= first else 1    # prefer the next steps
+        return (not same_source, number[:1] != first[:1], distance, after, metadata["position"])
+
+    candidates = sorted(found["metadatas"], key=closeness)
+
+    # A source's only section was the answer itself; skip it
+    candidates = [metadata for metadata in candidates
+                  if not (metadata["document"] in sources and metadata["position"] == 0
+                          and sum(1 for other in used["metadatas"]
+                                  if other["document"] == metadata["document"]) == 1)]
 
     suggestions = []
 
-    for line in response.split("\n"):
-        line = clean_suggestion(line)
+    for metadata in candidates:
+        if base_section_name(metadata["section"]).lower() in shown:
+            continue
 
-        # Keep only real questions that the documents can answer
-        if len(line) > 8 and line.endswith("?") and line not in suggestions:
-            if is_answerable(line):
-                suggestions.append(line)
+        suggestion = follow_up_for(metadata)
+        if suggestion is None or suggestion in suggestions:
+            continue
+        if suggestion.lower().rstrip("?") == question.lower().rstrip("?"):
+            continue
+
+        # Only suggest it if a search for it finds that section's document
+        ranked = search_sections(make_search_question(suggestion))
+        if ranked and ranked[0][0] >= MIN_RELEVANCE and ranked[0][1]["document"] == metadata["document"]:
+            suggestions.append(suggestion)
 
         if len(suggestions) == 3:
             break
@@ -906,12 +1091,10 @@ no bullet points, and no other text."""
 
 
 # ---------------------------------------------------------------
-# Terminal mode: run "python retrieve.py" to chat without the website
+# Terminal mode: run "python retrieve.py" to search without the website
 # ---------------------------------------------------------------
 
 if __name__ == "__main__":
-
-    history = []
 
     while True:
         question = input("\nAsk your farming question: ")
@@ -922,16 +1105,15 @@ if __name__ == "__main__":
         print("\nFarmora: ", end="")
         answer = ""
 
-        for chunk in generate_response_stream(question, history):
+        for chunk in generate_response_stream(question):
             if chunk.startswith(SOURCES_MARKER):
                 sources = json.loads(chunk[len(SOURCES_MARKER):])
                 if sources:
                     print("\n\nSources:", "; ".join(sources))
+                    for suggestion in suggest_follow_ups(question, answer, sources):
+                        print("  Try:", suggestion)
                 continue
             answer = answer + chunk
             print(chunk, end="", flush=True)
 
         print()
-
-        history.append({"role": "user", "content": question})
-        history.append({"role": "assistant", "content": answer})
