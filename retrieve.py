@@ -737,9 +737,9 @@ def is_background(item):
 
 # How each kind of section should be written
 BACKGROUND_FORMAT = (
-    "This part is background. Write it as one short paragraph that gives the "
-    "overall picture, then put the separate details (requirements, figures, "
-    "materials) as bullet points under it."
+    "This part is an overview. Write it as one short paragraph of 3 to 5 "
+    "sentences that gives the overall picture. No bullet points, no lists. "
+    "It does not need every point: the rest is shown separately."
 )
 GUIDE_FORMAT = (
     "This part is a guide on what to do. Use bullet points, one point per "
@@ -837,7 +837,7 @@ def is_connection_problem(problem):
 # Added when the user named a crop or animal the sections don't cover
 MISSING_DETAILS = "I don't have details on {}."
 
-# Background lines the AI left out are shown at the end of the answer
+# Overview lines the AI left out are shown at the end of the answer
 # under this label (lines of a guide go back into their own section)
 ADDITIONAL_INFORMATION = "**Additional information:**"
 
@@ -854,7 +854,7 @@ def write_section(question, search_question, item):
     # Yields text, then ("done", wrote_anything, background_left_out, checker).
     checker = GroundingChecker(embedding_model, [item], question,
                                crop_words=[group[0] for _, group in CROP_GROUPS])
-    stream = StreamingChecker(checker)
+    stream = StreamingChecker(checker, paragraph_only=is_background(item))
     heading = f"### {base_section_name(item['section'])}\n\n"
 
     reply = ""
@@ -899,17 +899,18 @@ def write_section(question, search_question, item):
         yield ("done", False, [], checker)
         return
 
+    if shown and not shown.endswith("\n"):
+        yield show("\n")
+
     left_out = missing_lines(shown, note_lines(item["text"]))
     background = []
     if left_out:
         print(f"[Farmora] {len(left_out)} line(s) the AI left out of {item['section']}")
-        # Background facts without figures ("Tomato is rich in
-        # antioxidants") go to the end of the answer; lines with figures
-        # ("pots at least 8 inches") stay in their section
+        # The overview stays one short paragraph: the lines it left out
+        # go to the end of the answer, under "Additional information:"
         inline = left_out
         if is_background(item) and shown.strip():
-            background = [line for line in left_out if not re.search(r"\d", line)]
-            inline = [line for line in left_out if re.search(r"\d", line)]
+            background, inline = left_out, []
         if inline:
             text = "\n".join(as_bullet(line) for line in inline) + "\n"
             # Straight after the AI's last line, so a list carries on

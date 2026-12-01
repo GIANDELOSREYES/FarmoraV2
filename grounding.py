@@ -295,8 +295,10 @@ class StreamingChecker:
     # so no heading is shown with nothing under it. Numbered lists are
     # renumbered, so a dropped step doesn't leave a gap.
 
-    def __init__(self, checker):
+    def __init__(self, checker, paragraph_only=False):
+        # paragraph_only: list items and lines are joined into one paragraph
         self.checker = checker
+        self.paragraph_only = paragraph_only
         self.buffer = ""            # AI text not checked yet
         self.at_line_start = True
         self.line_marker = ""       # "- " or "1. " of the current line
@@ -372,7 +374,7 @@ class StreamingChecker:
 
         if line_end:
             if self.line_shown:
-                self.waiting.append("\n")
+                self.waiting.append(" " if self.paragraph_only else "\n")
             self.at_line_start = True
         else:
             self.at_line_start = False
@@ -384,9 +386,15 @@ class StreamingChecker:
         if piece.strip() == "":
             if line_end:
                 self.end_table()
-                self.paragraph_break = self.kept_any
+                self.paragraph_break = self.kept_any and not self.paragraph_only
                 return None
             return piece
+
+        if self.paragraph_only:
+            # One paragraph: no headings, labels, list markers or tables
+            if line_end and (HEADING.match(piece) or LABEL.match(piece)):
+                return None
+            piece = LIST_MARKER.sub("", piece).replace("|", " ")
 
         if line_end and TABLE_ROW.match(piece):
             self.table_row(piece.strip())

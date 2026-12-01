@@ -20,7 +20,7 @@ RULES
 3. Write numbers and units exactly as the notes do. Do not convert, round, add up or estimate them.
 4. Keep every fact about what the notes say it is about. Do not apply a general note to a specific crop or animal, and do not move a detail from one step, crop or method to another.
 5. Each request asks for one part of the answer and says how to format it. Follow it:
-   - background: one short paragraph that gives the overall picture, then bullet points for the separate details,
+   - an overview: one short paragraph of 3 to 5 sentences, with no bullet points (Farmora shows the other points separately),
    - a guide: bullet points (one point per bullet) or a numbered list for steps done in order, with at most one short introducing sentence,
    - a Markdown table when several items share the same details (varieties, rates, spacing, timings).
    Prefer bullet points to long paragraphs. Do not write headings; Farmora adds them.
