@@ -632,6 +632,7 @@ def find_context(question):
             "document": metadata["document"],
             "section": metadata["section"],
             "subject": metadata["subject"],
+            "content_type": metadata.get("content_type", ""),
             "position": metadata["position"],
             "score": score,
             "text": text
@@ -717,32 +718,52 @@ def note_lines(text):
     return lines
 
 
-def make_notes(context):
-    # The FARM NOTES for the AI: every section under its title, with
-    # every line exactly as it is in the knowledge base, in order
-    blocks = []
-    for item in context:
-        lines = [f"### {section_title(item)}"]
-        for line in note_lines(item["text"]):
-            lines.append(line if line.startswith(("-", "|")) or re.match(r"\d+[.)]\s", line)
-                         else "- " + line)
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+def make_notes(item):
+    # The FARM NOTES for one section: every line exactly as it is in
+    # the knowledge base, in order
+    lines = [f"### {section_title(item)}"]
+    for line in note_lines(item["text"]):
+        lines.append(line if line.startswith(("-", "|")) or re.match(r"\d+[.)]\s", line)
+                     else "- " + line)
+    return "\n".join(lines)
 
 
-def build_messages(question, search_question, notes):
+def is_background(item):
+    # Overview sections (what a crop is, its uses and nutrition) are
+    # background; the rest are guides on what to do
+    return (item.get("content_type", "").lower() == "explanation"
+            or "overview" in item["section"].lower())
+
+
+# How each kind of section should be written
+BACKGROUND_FORMAT = (
+    "This part is background. Write it as one short paragraph that gives the "
+    "overall picture, then put the separate details (requirements, figures, "
+    "materials) as bullet points under it."
+)
+GUIDE_FORMAT = (
+    "This part is a guide on what to do. Use bullet points, one point per "
+    "bullet, or a numbered list for steps done in order. Use a Markdown table "
+    "if several items share the same details (rates, spacing, timings). "
+    "You may start with one short sentence that introduces the bullets."
+)
+
+
+def build_messages(question, search_question, item):
     meaning = ""
     if search_question.strip().lower() != question.strip().lower():
         meaning = f"\n(The question means: {search_question})"
 
+    style = BACKGROUND_FORMAT if is_background(item) else GUIDE_FORMAT
+
     user_message = f"""FARM NOTES:
 
-{notes}
+{make_notes(item)}
 
 QUESTION:
 {question}{meaning}
 
-Answer the question using only the FARM NOTES. Include every point of the notes that answers it, in the same order as the notes. Reply NONE if no note answers it."""
+Write the part of the answer that these FARM NOTES give. Use only the FARM NOTES and include every point of them, in the same order. {style} Do not write a heading. Reply NONE if these notes don't help answer the question."""
 
     # No system message here: the Modelfile's SYSTEM prompt is used
     return [HumanMessage(content=user_message)]
@@ -816,59 +837,43 @@ def is_connection_problem(problem):
 # Added when the user named a crop or animal the sections don't cover
 MISSING_DETAILS = "I don't have details on {}."
 
-# Shown before the document lines the AI's answer left out
-MORE_FROM_GUIDE = "**Also in the farming guide:**"
-
-# A section's left-out lines are added when the answer already uses
-# at least this share of its lines (the best-matching section always)
-MIN_SECTION_USE = 0.5
+# Background lines the AI left out are shown at the end of the answer
+# under this label (lines of a guide go back into their own section)
+ADDITIONAL_INFORMATION = "**Additional information:**"
 
 
-def left_out_lines(answer, context):
-    # The lines of the answer's sections that the AI left out, in the
-    # order of the knowledge base, as [(line, item)]
-    left_out = []
-    for index, item in enumerate(context):
-        lines = note_lines(item["text"])
-        if not lines:
-            continue
-        missing = missing_lines(answer, lines)
-        used = 1 - len(missing) / len(lines)
-        best = item["score"] == max(other["score"] for other in context)
-        if best or used >= MIN_SECTION_USE:
-            left_out.extend((line, item) for line in missing)
-    return left_out
+def as_bullet(line):
+    return line if line.startswith(("-", "|")) or re.match(r"\d+[.)]\s", line) else "- " + line
 
 
-def write_answer(question, search_question, context):
-    # The AI writes the answer from the sections: paragraphs, lists or
-    # a table, as suits the question. Every sentence is checked against
-    # the sections before it is shown (grounding.py), so facts the AI
-    # adds from its own training are left out. Lines of the sections the
-    # AI skipped are added afterwards, word for word.
-    # Yields text, then a final ("sources", [...]) or ("refused", []) tuple.
-    notes = make_notes(context)
-
-    # Crops or animals the user named that no section is about
-    unknown = []
-    for document_words in crops_in_question(search_question):
-        if not any(is_about_crops(item, item["text"], [document_words]) for item in context):
-            unknown.append(document_words[0])
-
-    checker = GroundingChecker(embedding_model, context, question,
+def write_section(question, search_question, item):
+    # Writes one section's part of the answer. The AI's sentences are
+    # checked against this section before they are shown; the lines it
+    # left out are then added word for word (a guide's at the end of its
+    # own part, background lines returned for the end of the answer).
+    # Yields text, then ("done", wrote_anything, background_left_out, checker).
+    checker = GroundingChecker(embedding_model, [item], question,
                                crop_words=[group[0] for _, group in CROP_GROUPS])
     stream = StreamingChecker(checker)
+    heading = f"### {base_section_name(item['section'])}\n\n"
 
     reply = ""
     shown = ""
     started = False
 
-    for chunk in answer_llm.stream(build_messages(question, search_question, notes)):
+    def show(text):
+        # The heading comes before the first text that is shown
+        nonlocal shown
+        output = text if shown else heading + text.lstrip("\n")
+        shown = shown + text
+        return output
+
+    for chunk in answer_llm.stream(build_messages(question, search_question, item)):
         if not chunk.content:
             continue
         reply = reply + chunk.content
 
-        # Wait for the first few letters: a reply of NONE is a refusal
+        # Wait for the first few letters: a reply of NONE skips this section
         if not started:
             if len(reply.strip()) < 5 and reply.strip().upper() in "NONE":
                 continue
@@ -878,41 +883,81 @@ def write_answer(question, search_question, context):
             text = stream.add(reply)
         else:
             text = stream.add(chunk.content)
-
         if text:
-            shown = shown + text
-            yield text
+            yield show(text)
 
     if started:
         text = stream.finish()
         if text:
-            shown = shown + text
-            yield text
+            yield show(text)
 
-    print("\n========== MODEL REPLY ==========")
+    print(f"\n========== MODEL REPLY: {item['section']} ==========")
     print(reply.strip())
     print(f"=== {len(checker.dropped)} sentence(s) left out ===\n")
 
     if not started:
-        yield ("refused", [])      # the AI replied NONE
+        yield ("done", False, [], checker)
         return
 
-    sources = list(checker.sources())
-
-    # The lines the AI skipped, word for word. If none of its sentences
-    # could be checked, the best-matching section is shown as it is.
-    left_out = left_out_lines(shown, context)
-    if not shown.strip() and not left_out:
-        yield ("refused", [])
-        return
+    left_out = missing_lines(shown, note_lines(item["text"]))
+    background = []
     if left_out:
-        print(f"[Farmora] Adding {len(left_out)} line(s) the AI left out")
-        text = ("\n\n" + MORE_FROM_GUIDE + "\n") if shown.strip() else ""
-        for line, item in left_out:
-            text = text + (line if line.startswith(("-", "|")) else "- " + line) + "\n"
+        print(f"[Farmora] {len(left_out)} line(s) the AI left out of {item['section']}")
+        # Background facts without figures ("Tomato is rich in
+        # antioxidants") go to the end of the answer; lines with figures
+        # ("pots at least 8 inches") stay in their section
+        inline = left_out
+        if is_background(item) and shown.strip():
+            background = [line for line in left_out if not re.search(r"\d", line)]
+            inline = [line for line in left_out if re.search(r"\d", line)]
+        if inline:
+            text = "\n".join(as_bullet(line) for line in inline) + "\n"
+            # Straight after the AI's last line, so a list carries on
+            yield show(("\n" if shown.strip() and not shown.endswith("\n") else "") + text)
+
+    yield ("done", True, background, checker)
+
+
+def write_answer(question, search_question, context):
+    # The answer is written one section at a time, in the order of the
+    # knowledge base, each under its own heading: a short paragraph for
+    # background, bullet points, steps or a table for guides.
+    # Yields text, then a final ("sources", [...]) or ("refused", []) tuple.
+
+    # Crops or animals the user named that no section is about
+    unknown = []
+    for document_words in crops_in_question(search_question):
+        if not any(is_about_crops(item, item["text"], [document_words]) for item in context):
+            unknown.append(document_words[0])
+
+    sources = []
+    additional = []
+    shown_any = False
+
+    for item in context:
+        wrote, background = False, []
+        first = True
+        for piece in write_section(question, search_question, item):
+            if isinstance(piece, tuple):
+                _, wrote, background, _ = piece
+                continue
+            if first and shown_any:
+                yield "\n\n"
+            first = False
+            shown_any = True
+            yield piece
+
+        if wrote and not first:
+            additional.extend(background)
             if item["document"] not in sources:
                 sources.append(item["document"])
-        yield text
+
+    if not shown_any:
+        yield ("refused", [])
+        return
+
+    if additional:
+        yield "\n\n" + ADDITIONAL_INFORMATION + "\n" + "\n".join(as_bullet(line) for line in additional) + "\n"
 
     if unknown:
         yield "\n" + MISSING_DETAILS.format(" or ".join(unknown))
