@@ -2,13 +2,13 @@ Farmora v4
 
 Farmora is an agriculture and farming chatbot built as a pure RAG (retrieval-augmented generation) system: no fine-tuning, a local Llama 3 model in Ollama, a FARMORA knowledge base, and a Flask web app.
 
-Answers are word for word from the knowledge base. Farmora searches the knowledge base, numbers every line of the sections it finds, and asks the AI only to choose which lines answer the question. Farmora then shows those lines exactly as they are written in the knowledge base, under their section headings. The AI never writes the farming facts itself, so it can't reword, add or invent anything. The sections the lines come from are listed as Sources under the answer.
+Answers come only from the knowledge base. Farmora searches the knowledge base and gives the AI every line of the sections it finds, in order. The AI writes the answer from those lines (paragraphs, lists or a table, whichever suits the question) and is told never to add facts of its own. Every sentence it writes is then checked against the sections before it is shown: a sentence with a number, crop or facts that aren't in them is left out. Any line of the answer's sections the AI skipped is added word for word under "Also in the farming guide:". The sections used are listed as Sources under the answer.
 
 Farmora works in English only. Questions in another language get a short English reply asking for the question in English.
 
 What's new in v4
 Feature	What it does
-Word-for-word answers	The AI replies only with line IDs (e.g. S3, S4, S7) or NONE. Farmora shows the chosen lines exactly as written in the knowledge base. Invalid IDs are ignored; NONE gives the usual "I couldn't find that…" reply.
+Grounded, formatted answers	The AI presents every point of the matching sections in their order, as paragraphs, lists or tables. Each sentence is checked against the sections (grounding.py); unsupported sentences are left out and logged in dropped_sentences.log. Skipped lines are added word for word. NONE gives the usual "I couldn't find that…" reply.
 Refined knowledge base	documents/farmora_knowledge_base_refined.pdf: 9 parts, 211 sections. Every section has a header block (DOMAIN, TOPIC, SECTION ID, SUBTOPIC, CONTENT TYPE, CROP or ANIMAL) and every crop guide uses the same subtopics (Overview and Growing Conditions, Planting, Nutrient and Water Management, Crop Care, Pests and Diseases, Harvest and Postharvest).
 New chunking (build_chunks.py)	Loads the PDF with LangChain's PyPDFLoader, cleans the PDF layout, and splits each section with RecursiveCharacterTextSplitter using the embedding model's own tokenizer, so no chunk is cut off by the model.
 Short context line for search	Each chunk is searched as one short context line ("Rice Production > Rice Seed and Seedbed Preparation") plus its text, so it fits the embedding model's 256-token limit.
@@ -61,7 +61,7 @@ farmora-v4/
 ├── Modelfile                 The farming-guide model: Llama 3, settings and Farmora's system prompt
 ├── build_chunks.py           Loads the PDF (PyPDFLoader) and splits it into chunks (RecursiveCharacterTextSplitter)
 ├── ingest.py                 Stores the chunks and sections in vector_db/
-├── retrieve.py               RAG engine: search, crop check, line choosing, word-for-word answer, follow-ups
+├── retrieve.py               RAG engine: search, crop check, answer writing, completeness check, follow-ups
 ├── grounding.py              Word helpers used by retrieve.py (farming words, language check)
 ├── database.py               SQLite storage for chats and messages
 ├── app.py                    Flask server and REST API
@@ -124,14 +124,14 @@ Follow-up rewriting. A follow-up such as "what about the second step?" is rewrit
 Word mapping. Words the knowledge base doesn't use are mapped to ones it does (CROP_GROUPS, TERM_ALIASES): "what is pigery" is searched as "what is pigery hog".
 Search and relevance. Each section is scored by its best passage (cosine similarity, 0–1). Sections below MIN_RELEVANCE are dropped; if none are left, Farmora refuses. A section whose heading shares a rare word with the question ("What is fertigation?" → "7.10 Fertigation") is raised to HEADING_MATCH_SCORE.
 Crop and planting-time checks. Only sections about the crop or animal named are kept. "When should I plant…?" questions keep only sections that state a planting time.
-Line choosing. The sections within SCORE_WINDOW of the best one (up to MAX_SECTIONS) are split into lines, and each line gets an ID ([S1], [S2], …). The AI, following the Modelfile's system prompt, replies only with the IDs of the lines that answer the question, or NONE.
-Word-for-word answer. Farmora shows the chosen lines exactly as written, under the heading of the section each comes from. If the user named a crop or animal the sections don't cover, "I don't have details on …" is added.
-Sources and follow-ups. The sources are the documents of the chosen lines. Follow-up suggestions are other sections of the same documents, each shown only if searching for it finds that document again.
+Writing the answer. The sections within SCORE_WINDOW of the best one (up to MAX_SECTIONS) are given to the AI with every line, in order. The AI, following the Modelfile's system prompt, writes the answer from them only, or replies NONE.
+Checking the answer. Every sentence or table row is checked as it streams (grounding.py): its numbers must be in the sections, and its words and meaning must match a line of them. Sentences that fail are not shown. Afterwards, the lines of the best-matching section (and of any section the answer already half uses) that the answer doesn't cover are added word for word. If the user named a crop or animal the sections don't cover, "I don't have details on …" is added.
+Sources and follow-ups. The sources are the documents the shown sentences come from. Follow-up suggestions are other sections of the same documents, each shown only if searching for it finds that document again.
 Refusals. If the AI replies NONE, or no section is relevant, Farmora asks the user to say more and suggests 3 questions the knowledge base answers.
 Without Ollama. If Ollama can't be reached, the matching sections are shown as they are.
 The Modelfile
 
-The Modelfile builds the farming-guide model from llama3:8b with temperature 0 and an 8,192-token context. Its SYSTEM block holds Farmora's persona and rules: reply only with line IDs, choose every line needed for a complete answer, never choose lines about another crop, reply NONE when nothing answers. retrieve.py sends no system message of its own for answers, so the Modelfile prompt is used. (The follow-up rewriter sends its own short instruction, because its job is different.)
+The Modelfile builds the farming-guide model from llama3:8b with temperature 0 and an 8,192-token context. Its SYSTEM block holds Farmora's persona and rules: use only the FARM NOTES, include every point in their order, keep numbers exactly, never apply a fact to another crop, choose paragraphs, lists or tables to suit the content, reply NONE when nothing answers. retrieve.py sends no system message of its own for answers, so the Modelfile prompt is used. (The follow-up rewriter sends its own short instruction, because its job is different.)
 
 Profanity
 
@@ -179,7 +179,7 @@ The browser cancels the request with an AbortController. Flask notices the close
 
 Settings you can change
 Setting	File	Default
-SYSTEM prompt	Modelfile	Farmora's persona and line-choosing rules (run ollama create farming-guide -f Modelfile after changing)
+SYSTEM prompt	Modelfile	Farmora's persona and answer-writing rules (run ollama create farming-guide -f Modelfile after changing)
 PDF_FILE	build_chunks.py	documents/farmora_knowledge_base_refined.pdf
 CHUNK_TOKENS / OVERLAP_TOKENS	build_chunks.py	210 / 40 tokens (run build_chunks.py and ingest.py after changing)
 EMBEDDING_MODEL	ingest.py and build_chunks.py	all-MiniLM-L6-v2 (change both, then run build_chunks.py and ingest.py)
@@ -197,7 +197,7 @@ STARTER_QUESTIONS	retrieve.py	10 farming questions
 port	app.py (last line)	5050
 TITLE_LENGTH	app.py	Chat titles cut at 40 characters
 Notes
-Answers are only as complete as the lines the AI chooses. If an answer misses a step, check the MODEL REPLY printed in the terminal to see which line IDs were chosen.
+If an answer looks wrong, compare the MODEL REPLY printed in the terminal with what was shown: sentences the check left out are printed as "Dropped (...)" and saved in dropped_sentences.log.
 The crop check only knows listed crops. A crop or animal missing from CROP_GROUPS falls back to the relevance check alone. Add a row when you find one.
 To change the knowledge, edit the knowledge base PDF (keep each section's header block and CONTENT: line), then run build_chunks.py and ingest.py again.
 Follow-up suggestions are skipped after errors and stopped answers. After a refusal, 3 starter questions are suggested instead.

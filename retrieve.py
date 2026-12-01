@@ -10,11 +10,11 @@
 #   3. Search the small passages, score each section by its best
 #      passage, and keep only sections close to the best match and
 #      about the crop or animal the user named.
-#   4. Every line of those sections gets an ID (S1, S2, ...). The AI
-#      only chooses which lines answer the question.
-#   5. Farmora shows the chosen lines exactly as they are written in the
-#      knowledge base, under their section headings. The sections the
-#      lines come from are the answer's sources.
+#   4. The AI writes the answer from every line of those sections, in
+#      their order, as paragraphs, lists or a table.
+#   5. Every sentence it writes is checked against the sections before
+#      it is shown (grounding.py); a sentence with facts that aren't in
+#      them is left out. Lines the AI skipped are added word for word.
 #
 # If the AI (Ollama) isn't running, Farmora shows the sections
 # themselves instead.
@@ -29,7 +29,7 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 
-from grounding import farming_words
+from grounding import GroundingChecker, StreamingChecker, farming_words, missing_lines
 from ingest import (
     PASSAGES_COLLECTION,
     SECTIONS_COLLECTION,
@@ -717,19 +717,17 @@ def note_lines(text):
     return lines
 
 
-def number_notes(context):
-    # Gives every line of the sections an ID (S1, S2, ...).
-    # Returns the FARM NOTES for the AI and {ID: (line, section)}.
+def make_notes(context):
+    # The FARM NOTES for the AI: every section under its title, with
+    # every line exactly as it is in the knowledge base, in order
     blocks = []
-    lines_by_id = {}
     for item in context:
-        block = [f"[About {section_title(item)}]"]
+        lines = [f"### {section_title(item)}"]
         for line in note_lines(item["text"]):
-            line_id = f"S{len(lines_by_id) + 1}"
-            lines_by_id[line_id] = (line, item)
-            block.append(f"[{line_id}] {line}")
-        blocks.append("\n".join(block))
-    return "\n\n".join(blocks), lines_by_id
+            lines.append(line if line.startswith(("-", "|")) or re.match(r"\d+[.)]\s", line)
+                         else "- " + line)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def build_messages(question, search_question, notes):
@@ -744,7 +742,7 @@ def build_messages(question, search_question, notes):
 QUESTION:
 {question}{meaning}
 
-Reply with the IDs of the lines that answer the question, or NONE."""
+Answer the question using only the FARM NOTES. Include every point of the notes that answers it, in the same order as the notes. Reply NONE if no note answers it."""
 
     # No system message here: the Modelfile's SYSTEM prompt is used
     return [HumanMessage(content=user_message)]
@@ -815,52 +813,41 @@ def is_connection_problem(problem):
     return "connect" in text or "refused" in text or "ollama" in text
 
 
-# "S3", "s3", and ranges such as "S3-S6", "S3–S6" or "S3 to S6"
-ID_PATTERN = re.compile(r"\bS(\d+)(?:\s*(?:-|–|to)\s*S(\d+))?\b", re.IGNORECASE)
-MAX_CHOSEN_LINES = 20          # most lines shown in one answer
-
 # Added when the user named a crop or animal the sections don't cover
 MISSING_DETAILS = "I don't have details on {}."
 
+# Shown before the document lines the AI's answer left out
+MORE_FROM_GUIDE = "**Also in the farming guide:**"
 
-def chosen_ids(reply, lines_by_id):
-    # "S3, S4, S7" -> ["S3", "S4", "S7"]; "S3-S6" -> S3, S4, S5, S6.
-    # Unknown or repeated IDs are skipped. A reply that starts with
-    # NONE is a refusal, even if it mentions an ID afterwards.
-    if re.match(r"\s*NONE\b", reply, re.IGNORECASE):
-        return []
-    ids = []
-    for first, last in ID_PATTERN.findall(reply):
-        start = int(first)
-        end = int(last) if last else start
-        if end < start:
-            end = start                      # "S9-S2" is not a range: keep S9 only
-        end = min(end, start + MAX_CHOSEN_LINES)
-        for number in range(start, end + 1):
-            line_id = f"S{number}"
-            if line_id in lines_by_id and line_id not in ids:
-                ids.append(line_id)
-    return ids[:MAX_CHOSEN_LINES]
+# A section's left-out lines are added when the answer already uses
+# at least this share of its lines (the best-matching section always)
+MIN_SECTION_USE = 0.5
 
 
-def line_with_heading(line_id, lines_by_id, last_heading, first):
-    # One chosen line, word for word. A heading is added before it when
-    # it comes from a different section than the line before.
-    line, item = lines_by_id[line_id]
-    heading = base_section_name(item["section"])
-    text = ""
-    if heading != last_heading:
-        text = ("" if first else "\n") + f"### {heading}\n\n"
-    return text + line + "\n", heading
+def left_out_lines(answer, context):
+    # The lines of the answer's sections that the AI left out, in the
+    # order of the knowledge base, as [(line, item)]
+    left_out = []
+    for index, item in enumerate(context):
+        lines = note_lines(item["text"])
+        if not lines:
+            continue
+        missing = missing_lines(answer, lines)
+        used = 1 - len(missing) / len(lines)
+        best = item["score"] == max(other["score"] for other in context)
+        if best or used >= MIN_SECTION_USE:
+            left_out.extend((line, item) for line in missing)
+    return left_out
 
 
 def write_answer(question, search_question, context):
-    # The AI chooses which lines of the sections answer the question,
-    # replying with their IDs ("S3, S4, S7"). The reply is streamed:
-    # each line is shown, word for word, as soon as its ID has arrived,
-    # while the AI is still choosing the rest.
-    # Yields text, then a final ("sources", [...]) tuple.
-    notes, lines_by_id = number_notes(context)
+    # The AI writes the answer from the sections: paragraphs, lists or
+    # a table, as suits the question. Every sentence is checked against
+    # the sections before it is shown (grounding.py), so facts the AI
+    # adds from its own training are left out. Lines of the sections the
+    # AI skipped are added afterwards, word for word.
+    # Yields text, then a final ("sources", [...]) or ("refused", []) tuple.
+    notes = make_notes(context)
 
     # Crops or animals the user named that no section is about
     unknown = []
@@ -868,48 +855,68 @@ def write_answer(question, search_question, context):
         if not any(is_about_crops(item, item["text"], [document_words]) for item in context):
             unknown.append(document_words[0])
 
-    reply = ""
-    shown = []
-    last_heading = None
+    checker = GroundingChecker(embedding_model, context, question,
+                               crop_words=[group[0] for _, group in CROP_GROUPS])
+    stream = StreamingChecker(checker)
 
-    def new_lines(ids):
-        # Lines of IDs not shown yet
-        nonlocal last_heading
-        for line_id in ids:
-            if line_id in shown:
-                continue
-            text, last_heading = line_with_heading(line_id, lines_by_id, last_heading, not shown)
-            shown.append(line_id)
-            yield text
+    reply = ""
+    shown = ""
+    started = False
 
     for chunk in answer_llm.stream(build_messages(question, search_question, notes)):
         if not chunk.content:
             continue
         reply = reply + chunk.content
-        # An ID is complete once something other than a digit follows it
-        # ("S1" could still become "S12")
-        complete = chosen_ids(reply[:len(reply) - len(re.search(r"\d*$", reply).group())], lines_by_id)
-        yield from new_lines(complete)
 
-    # The last ID has nothing after it
-    yield from new_lines(chosen_ids(reply, lines_by_id))
+        # Wait for the first few letters: a reply of NONE is a refusal
+        if not started:
+            if len(reply.strip()) < 5 and reply.strip().upper() in "NONE":
+                continue
+            if re.match(r"\s*NONE\b", reply, re.IGNORECASE):
+                break
+            started = True
+            text = stream.add(reply)
+        else:
+            text = stream.add(chunk.content)
+
+        if text:
+            shown = shown + text
+            yield text
+
+    if started:
+        text = stream.finish()
+        if text:
+            shown = shown + text
+            yield text
 
     print("\n========== MODEL REPLY ==========")
     print(reply.strip())
-    print(f"=== {len(shown)} line(s) chosen ===\n")
+    print(f"=== {len(checker.dropped)} sentence(s) left out ===\n")
 
-    if not shown:
+    if not started:
+        yield ("refused", [])      # the AI replied NONE
+        return
+
+    sources = list(checker.sources())
+
+    # The lines the AI skipped, word for word. If none of its sentences
+    # could be checked, the best-matching section is shown as it is.
+    left_out = left_out_lines(shown, context)
+    if not shown.strip() and not left_out:
         yield ("refused", [])
         return
+    if left_out:
+        print(f"[Farmora] Adding {len(left_out)} line(s) the AI left out")
+        text = ("\n\n" + MORE_FROM_GUIDE + "\n") if shown.strip() else ""
+        for line, item in left_out:
+            text = text + (line if line.startswith(("-", "|")) else "- " + line) + "\n"
+            if item["document"] not in sources:
+                sources.append(item["document"])
+        yield text
 
     if unknown:
         yield "\n" + MISSING_DETAILS.format(" or ".join(unknown))
 
-    sources = []
-    for line_id in shown:
-        document = lines_by_id[line_id][1]["document"]
-        if document not in sources:
-            sources.append(document)
     yield ("sources", sources)
 
 

@@ -23,7 +23,7 @@ import numpy
 
 # How close a sentence must be to the documents (0 to 1)
 MIN_SIMILARITY = 0.72          # meaning, compared with the closest document sentence
-MIN_WORD_COVERAGE = 0.75       # share of its farming words found in the sections
+MIN_WORD_COVERAGE = 0.80       # share of its farming words found in the sections
 MIN_SIMILARITY_WITH_WORDS = 0.55   # meaning, when enough of the words match
 
 DROPPED_LOG = "dropped_sentences.log"
@@ -183,12 +183,12 @@ class GroundingChecker:
         coverage = 1.0
         if words:
             coverage = len(words & self.document_words) / len(words)
-        else:
-            keep = coverage >= MIN_WORD_COVERAGE and (
-                similarity >= MIN_SIMILARITY or similarity >= MIN_SIMILARITY_WITH_WORDS)
-            # Few matching words: only a very close meaning passes
-            if coverage < MIN_WORD_COVERAGE:
-                keep = similarity >= MIN_SIMILARITY + 0.08
+
+        # Enough of its words are in the sections and the meaning is close
+        keep = coverage >= MIN_WORD_COVERAGE and similarity >= MIN_SIMILARITY_WITH_WORDS
+        # Few matching words: only a very close meaning passes
+        if coverage < MIN_WORD_COVERAGE:
+            keep = similarity >= MIN_SIMILARITY + 0.08
 
         reason = f"similarity {similarity:.2f}, words {coverage:.0%}"
 
@@ -269,6 +269,10 @@ FILLER = re.compile(
 
 NUMBERED_MARKER = re.compile(r"^(\s*)\d+[.)]\s+$")
 
+# Markdown tables: "| Spacing | 10 cm |" and the "|---|---|" line under the header
+TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_SEPARATOR = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
 # The end of a sentence inside one line (never across a line break,
 # so list items and headings stay on their own lines)
 LINE_SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+(?=[A-Z*\d(\"“])")
@@ -303,6 +307,8 @@ class StreamingChecker:
         self.list_number = 0
         self.shown = []             # word sets of shown sentences, so none is repeated
         self.waiting = []           # checked text waiting to be passed on
+        self.table_held = []        # table header and "|---|" line, shown with the first row that passes
+        self.table_shown = False    # the current table's header is shown
 
     # ---- streaming ----
 
@@ -332,8 +338,9 @@ class StreamingChecker:
             newline = self.buffer.find("\n")
 
             sentence_end = None
-            # Headings end only at the end of the line ("### Step 1. Soil")
-            if not (self.at_line_start and self.buffer.lstrip().startswith("#")):
+            # Headings and table rows end only at the end of the line
+            # ("### Step 1. Soil", "| Spacing | 10 cm. 20 cm |")
+            if not (self.at_line_start and self.buffer.lstrip()[:1] in ("#", "|")):
                 start = 0
                 if self.at_line_start:
                     marker = LIST_MARKER.match(self.buffer)
@@ -376,9 +383,15 @@ class StreamingChecker:
         # heading, a label or filler).
         if piece.strip() == "":
             if line_end:
+                self.end_table()
                 self.paragraph_break = self.kept_any
                 return None
             return piece
+
+        if line_end and TABLE_ROW.match(piece):
+            self.table_row(piece.strip())
+            return None
+        self.end_table()
 
         cleaned = SOURCE_PREFIX.sub(lambda match: match.group(1), piece)
         if cleaned != piece:
@@ -408,6 +421,44 @@ class StreamingChecker:
         if not NUMBERED_MARKER.match(self.line_marker):
             self.list_number = 0
         return piece[len(self.line_marker):]
+
+    # ---- tables ----
+
+    def table_row(self, row):
+        # The header row and the "|---|" line wait for the first row whose
+        # facts are in the documents; a row that isn't is left out
+        if TABLE_SEPARATOR.match(row):
+            if self.table_held:
+                self.table_held.append(row)
+            return
+        if not self.table_shown and len(self.table_held) < 2:
+            self.table_held = [row]       # the header row (a newer one replaces it)
+            return
+
+        text = "; ".join(cell.strip() for cell in row.strip("| ").split("|"))
+        keep, reason = self.checker.check(text)
+        if not keep:
+            self.checker.log_dropped(row, reason)
+            return
+
+        prefix = ""
+        if not self.table_shown:
+            if self.held:
+                prefix = ("\n" if self.kept_any else "") + "\n".join(self.held) + "\n\n"
+                self.held = []
+            elif self.kept_any:
+                prefix = "\n"           # a table needs a blank line before it
+            prefix = prefix + "\n".join(self.table_held) + "\n"
+            self.table_shown = True
+        self.paragraph_break = False
+        self.kept_any = True
+        self.waiting.append(prefix + row + "\n")
+
+    def end_table(self):
+        if self.table_shown:
+            self.paragraph_break = True
+        self.table_held = []
+        self.table_shown = False
 
     def check_sentence(self, sentence):
         text = plain_text(sentence)
@@ -462,3 +513,30 @@ class StreamingChecker:
         if not sentence.endswith(" ") and words:
             # The space before the next sentence of this line is added by show()
             self.waiting[-1] = self.waiting[-1].rstrip()
+
+
+# ---------------------------------------------------------------
+# Completeness: which document lines the answer left out
+# ---------------------------------------------------------------
+
+# A line counts as covered when the answer has all its numbers and
+# most of its farming words
+MIN_LINE_COVERAGE = 0.7
+
+
+def line_is_covered(line, answer_numbers, answer_words):
+    text = plain_text(line)
+    if not numbers_in(text) <= answer_numbers:
+        return False
+    words = farming_words(text)
+    if not words:
+        return True
+    return len(words & answer_words) / len(words) >= MIN_LINE_COVERAGE
+
+
+def missing_lines(answer, lines):
+    # Returns the lines (in their order) that the answer doesn't cover
+    answer_numbers = numbers_in(plain_text(answer))
+    answer_words = farming_words(plain_text(answer))
+    return [line for line in lines
+            if not line_is_covered(line, answer_numbers, answer_words)]
