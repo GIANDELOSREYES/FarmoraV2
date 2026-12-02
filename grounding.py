@@ -469,6 +469,11 @@ class StreamingChecker:
         if words and any(len(words & old) / len(words | old) >= 0.8 for old in self.shown):
             return
 
+        # A single word ("- Tomato") is not an answer to anything
+        if len(re.findall(r"[A-Za-z0-9]+", text)) < 2:
+            self.checker.log_dropped(sentence, "only one word")
+            return
+
         if not NO_DETAILS.match(text):
             keep, reason = self.checker.check(sentence)
             if not keep:

@@ -1514,8 +1514,7 @@ CONTENT:
 - In colder (highland) areas, plant tomatoes from September to January, and in lowland areas, plant them from November to February.
 - Tomatoes grow well in sandy loam to clay loam soils rich in organic matter, with good drainage and a pH of 5.5 to 8.0.
 - A well-pulverized soil promotes good aeration and enhances tomato root formation.
-- For container tomatoes, mix 1 part garden soil, 1 part carbonized rice hull and 1 part compost or organic fertilizer.
-- Use pots at least 8 inches in diameter and 10 inches high for tomatoes, because the bigger the pot, the better.
+
 
 ------------------------------------------------------------------------
 [KNOWLEDGE BASE: FARMORA AGRICULTURE KNOWLEDGE BASE]
@@ -1527,6 +1526,8 @@ CONTENT:
 [CROP: Tomato]
 
 CONTENT:
+- For container tomatoes, mix 1 part garden soil, 1 part carbonized rice hull and 1 part compost or organic fertilizer.
+- Use pots at least 8 inches in diameter and 10 inches high for tomatoes, because the bigger the pot, the better.
 - Before sowing, soak tomato seeds overnight, then sow them immediately or air-dry them before sowing.
 - Fill the seed tray with the mixed medium, sow one tomato seed per hole at a depth of 0.5 cm, cover the seeds with fine soil, then water.
 - Transplant tomato seedlings 25 days to one month after emergence.
